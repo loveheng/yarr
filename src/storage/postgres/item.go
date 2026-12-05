@@ -276,7 +276,7 @@ func (s *PostgresStorage) ListItemsCursor(
 		args = append(args, id)
 	}
 
-	selectCols := "i.id, i.guid, i.feed_id, i.title, i.link, i.date, i.status, i.media_links, '' as content"
+	selectCols := "i.id, i.guid, i.feed_id, i.title, i.link, i.date, i.status, i.media_links, i.content"
 	query := fmt.Sprintf(`
 		select %s
 		from items i

@@ -162,12 +162,13 @@ func greaderCursorTestSeed(t *testing.T, server *Server) {
 	for i := 0; i < 6; i++ {
 		feed := feeds[i%len(feeds)]
 		items = append(items, model.Item{
-			GUID:   fmt.Sprintf("item%d", i),
-			FeedId: feed.Id,
-			Title:  fmt.Sprintf("title%d", i),
-			Link:   fmt.Sprintf("http://test.com/%d", i),
-			Date:   now.Add(time.Duration(i) * time.Hour),
-			Status: model.UNREAD,
+			GUID:    fmt.Sprintf("item%d", i),
+			FeedId:  feed.Id,
+			Title:   fmt.Sprintf("title%d", i),
+			Link:    fmt.Sprintf("http://test.com/%d", i),
+			Date:    now.Add(time.Duration(i) * time.Hour),
+			Status:  model.UNREAD,
+			Content: fmt.Sprintf("<p>content %d</p>", i),
 		})
 	}
 	db.CreateItems(items)
@@ -587,6 +588,9 @@ func TestGreaderStreamContentsFluentReaderFields(t *testing.T) {
 		if _, err := strconv.ParseInt(item.CrawlTimeMsec, 10, 64); err != nil {
 			t.Errorf("bad crawlTimeMsec %q: %v", item.CrawlTimeMsec, err)
 		}
+		if item.Summary.Content == "" {
+			t.Errorf("empty summary content for %q", item.ID)
+		}
 		if !feedIDs[item.Origin.StreamID] {
 			t.Errorf("origin.streamId %q not found in subscriptions", item.Origin.StreamID)
 		}
@@ -795,6 +799,7 @@ func TestGreaderFluentReaderFlow(t *testing.T) {
 			} `json:"origin"`
 			Canonical     []struct{ Href string `json:"href"` } `json:"canonical"`
 			CrawlTimeMsec string `json:"crawlTimeMsec"`
+			Summary       struct{ Content string `json:"content"` } `json:"summary"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &content); err != nil {
@@ -812,6 +817,9 @@ func TestGreaderFluentReaderFlow(t *testing.T) {
 		}
 		if _, err := strconv.ParseInt(item.CrawlTimeMsec, 10, 64); err != nil {
 			t.Errorf("bad crawlTimeMsec %q: %v", item.CrawlTimeMsec, err)
+		}
+		if item.Summary.Content == "" {
+			t.Errorf("empty summary content for %q", item.ID)
 		}
 	}
 
