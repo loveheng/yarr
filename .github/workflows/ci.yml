@@ -3,6 +3,12 @@ on:
   push:
   workflow_dispatch:
 
+# the docker job needs packages:write to publish to GHCR; without this
+# top-level elevation the run is capped at the repo's read-only default
+permissions:
+  contents: read
+  packages: write
+
 jobs:
   test:
     uses: ./.github/workflows/test.yml
