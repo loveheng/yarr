@@ -282,7 +282,7 @@ func TestGreaderStreamItemsIDsStarredStream(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("got status %d", recorder.Code)
 	}
-	if !strings.Contains(recorder.Body.String(), fmt.Sprintf(`"id":"%d"`, items[0].Id)) {
+	if !strings.Contains(recorder.Body.String(), fmt.Sprintf(`"id":"%016x"`, items[0].Id)) {
 		t.Errorf("starred item missing: %s", recorder.Body.String())
 	}
 }

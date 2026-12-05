@@ -435,25 +435,23 @@ func (s *Server) greaderStreamParams(r *http.Request) (model.ItemFilter, int, er
 		unread := model.UNREAD
 		filter.Status = &unread
 	}
+	// Fluent Reader Lite sends ot=null on first sync; treat unparseable
+	// bounds as absent instead of erroring (dialect leniency, §3.2)
 	if ot := r.FormValue("ot"); ot != "" {
-		date, ok := greaderParseSeconds(ot)
-		if !ok {
-			return filter, 0, fmt.Errorf("bad ot")
+		if date, ok := greaderParseSeconds(ot); ok {
+			// `ot` is an exclusive lower bound in practice: Fluent Reader echoes
+			// the crawlTimeMsec of the previous page's first item back as `ot`,
+			// then breaks its loop when it sees that same item (lastId). An
+			// inclusive bound would re-return it and discard the whole page.
+			// GReader timestamps are second-precision, so +1s == Date > ot.
+			exclusive := date.Add(time.Second)
+			filter.AfterDate = &exclusive
 		}
-		// `ot` is an exclusive lower bound in practice: Fluent Reader echoes
-		// the crawlTimeMsec of the previous page's first item back as `ot`,
-		// then breaks its loop when it sees that same item (lastId). An
-		// inclusive bound would re-return it and discard the whole page.
-		// GReader timestamps are second-precision, so +1s == Date > ot.
-		exclusive := date.Add(time.Second)
-		filter.AfterDate = &exclusive
 	}
 	if nt := r.FormValue("nt"); nt != "" {
-		date, ok := greaderParseSeconds(nt)
-		if !ok {
-			return filter, 0, fmt.Errorf("bad nt")
+		if date, ok := greaderParseSeconds(nt); ok {
+			filter.Before = &date
 		}
-		filter.Before = &date
 	}
 	return filter, greaderParseLimit(r.FormValue("n")), nil
 }
@@ -484,7 +482,7 @@ func (s *Server) greaderStreamItemsIDs(w http.ResponseWriter, r *http.Request) {
 	refs := make([]itemRef, 0, len(items))
 	for _, item := range items {
 		refs = append(refs, itemRef{
-			ID:              fmt.Sprintf("%d", item.Id),
+			ID:              fmt.Sprintf("%016x", item.Id),
 			DirectStreamIDs: []string{fmt.Sprintf("feed/%d", item.FeedId)},
 			TimestampUsec:   strconv.FormatInt(item.Date.UnixMicro(), 10),
 		})
@@ -510,7 +508,7 @@ func greaderItemMap(item model.Item, feed model.Feed) map[string]any {
 	}
 	links := []map[string]string{{"href": item.Link}}
 	return map[string]any{
-		"id":            fmt.Sprintf("tag:google.com,2005:reader/item/%d", item.Id),
+		"id":            fmt.Sprintf("tag:google.com,2005:reader/item/%016x", item.Id),
 		"title":         item.Title,
 		"published":     item.Date.Unix(),
 		"updated":       item.Date.Unix(),
