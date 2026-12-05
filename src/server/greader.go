@@ -1,0 +1,484 @@
+package server
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/nkanaev/yarr/src/storage"
+	"github.com/nkanaev/yarr/src/storage/model"
+)
+
+// GReader (Google Reader) API protocol — see docs/design/greader-api.md.
+// Auth is self-contained (Authorization header / POST credentials), not the
+// session-based secure() middleware, same shape as Fever.
+
+const (
+	greaderAuthTTL = 24 * time.Hour
+	greaderTTTL    = time.Hour
+	// request bodies are tiny (credentials, item refs); match Fever's guard
+	greaderMaxBodySize = 1 << 15 // 32 KB
+)
+
+func greaderToken(secret []byte, kind string, exp time.Time) string {
+	payload := kind + ":" + fmt.Sprint(exp.Unix())
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(payload))
+	sig := mac.Sum(nil)
+	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + hex.EncodeToString(sig)
+}
+
+// verifies the "<b64(payload)>.<hex(hmac)>" token shape, signature and expiry;
+// kind must match ("auth" or "t").
+func greaderVerifyToken(secret []byte, kind, token string) bool {
+	parts := strings.SplitN(token, ".", 2)
+	if len(parts) != 2 {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return false
+	}
+	payload := string(raw)
+	if !strings.HasPrefix(payload, kind+":") {
+		return false
+	}
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(raw)
+	want := mac.Sum(nil)
+	got, err := hex.DecodeString(parts[1])
+	if err != nil || !hmac.Equal(want, got) {
+		return false
+	}
+	expStr := strings.TrimPrefix(payload, kind+":")
+	var exp int64
+	if _, err := fmt.Sscanf(expStr, "%d", &exp); err != nil {
+		return false
+	}
+	return time.Now().Unix() <= exp
+}
+
+// stable per-instance secret derivable from credentials without extending
+// AuthProvider (docs/design/greader-api.md §2): rotate naturally on password change.
+func (s *Server) greaderSecret(r *http.Request) []byte {
+	if s.Auth == nil {
+		return []byte("greader-insecure-dev")
+	}
+	return []byte(s.Auth.FeverAPIKey(r))
+}
+
+func (s *Server) greaderAuthenticated(r *http.Request) bool {
+	if s.Auth == nil {
+		return true
+	}
+	const prefix = "GoogleLogin auth="
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, prefix) {
+		return false
+	}
+	return greaderVerifyToken(s.greaderSecret(r), "auth", strings.TrimPrefix(auth, prefix))
+}
+
+func (s *Server) handleGReader(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, greaderMaxBodySize)
+	if r.Method == http.MethodPost {
+		r.ParseForm()
+	}
+
+	path := strings.TrimPrefix(r.URL.Path, s.BasePath)
+	switch path {
+	case "/greader/accounts/ClientLogin":
+		s.greaderClientLogin(w, r)
+	case "/greader/reader/api/0/token":
+		s.greaderTokenHandler(w, r)
+	case "/greader/reader/api/0/subscription/list":
+		s.greaderSubscriptionList(w, r)
+	case "/greader/reader/api/0/tag/list":
+		s.greaderTagList(w, r)
+	case "/greader/reader/api/0/unread-count":
+		s.greaderUnreadCount(w, r)
+	case "/greader/reader/api/0/stream/items/ids":
+		s.greaderStreamItemsIDs(w, r)
+	case "/greader/reader/api/0/stream/items/contents":
+		s.greaderStreamItemsContents(w, r)
+	case "/greader/reader/api/0/edit-tag":
+		s.greaderEditTag(w, r)
+	case "/greader/reader/api/0/mark-all-as-read":
+		s.greaderMarkAllRead(w, r)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// write endpoints require the short-lived Action Token T on top of the
+// Auth header; an expired/missing T answers 200 "XSRF" (client dialect:
+// refetch token and retry). Returns false when the request must stop.
+func (s *Server) greaderCheckActionToken(w http.ResponseWriter, r *http.Request) bool {
+	if !s.greaderAuthenticated(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return false
+	}
+	if !greaderVerifyToken(s.greaderSecret(r), "t", r.FormValue("T")) {
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, "XSRF")
+		return false
+	}
+	return true
+}
+
+// applies one tag transition to one item; unknown/unsupported tags are
+// skipped (lenient idempotence, §3.3).
+func greaderApplyTag(db storage.Storage, id int64, add bool, tag string) bool {
+	read := model.READ
+	starred := model.STARRED
+	unread := model.UNREAD
+	switch tag {
+	case "com.google/read":
+		if add {
+			return db.UpdateItem(id, model.UpdateItemParams{Status: &read})
+		}
+		return db.UpdateItem(id, model.UpdateItemParams{Status: &unread})
+	case "com.google/starred":
+		if add {
+			return db.UpdateItem(id, model.UpdateItemParams{Status: &starred})
+		}
+		return db.UpdateItem(id, model.UpdateItemParams{Status: &unread})
+	}
+	return false
+}
+
+func (s *Server) greaderEditTag(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !s.greaderCheckActionToken(w, r) {
+		return
+	}
+	db := s.db(r)
+
+	// r (remove) before a (add) — deterministic final state for combos
+	// like "unstar and mark read" (§3.3)
+	var removeTags, addTags []string
+	removeTags = append(removeTags, r.Form["r"]...)
+	addTags = append(addTags, r.Form["a"]...)
+
+	for _, raw := range r.Form["i"] {
+		id, ok := greaderParseItemID(raw)
+		if !ok {
+			continue // unknown item id: skip (lenient idempotence)
+		}
+		for _, tag := range removeTags {
+			greaderApplyTag(db, id, false, tag)
+		}
+		for _, tag := range addTags {
+			greaderApplyTag(db, id, true, tag)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) greaderMarkAllRead(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !s.greaderCheckActionToken(w, r) {
+		return
+	}
+	var filter model.MarkFilter
+	stream := r.FormValue("s")
+	switch {
+	case strings.HasPrefix(stream, "feed/"):
+		if id, ok := greaderParseItemID(strings.TrimPrefix(stream, "feed/")); ok {
+			filter.FeedID = &id
+		}
+	case strings.HasPrefix(stream, "user/-/label/"):
+		title := strings.TrimPrefix(stream, "user/-/label/")
+		for _, f := range s.db(r).ListFolders() {
+			if f.Title == title {
+				filter.FolderID = &f.Id
+			}
+		}
+	}
+	// ts>0: only mark items dated before it; ts=0 or missing: everything
+	if ts := r.FormValue("ts"); ts != "" {
+		if sec, err := strconv.ParseInt(ts, 10, 64); err == nil && sec > 0 {
+			before := time.Unix(sec, 0)
+			filter.Before = &before
+		}
+	}
+	s.db(r).MarkItemsRead(filter)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) greaderClientLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.NotFound(w, r)
+		return
+	}
+	if s.Auth != nil {
+		email := r.PostFormValue("Email")
+		passwd := r.PostFormValue("Passwd")
+		// reuses the provider's credential check; the session cookie it sets is
+		// redundant for this protocol but harmless
+		if !s.Auth.Authenticate(w, email, passwd) {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, "Error=BadAuthentication\n")
+			return
+		}
+	}
+	exp := time.Now().Add(greaderAuthTTL)
+	fmt.Fprintf(w, "SID=%s\nLSID=%s\nAuth=%s\n", "", "", greaderToken(s.greaderSecret(r), "auth", exp))
+}
+
+func (s *Server) greaderTokenHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.greaderAuthenticated(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	exp := time.Now().Add(greaderTTTL)
+	fmt.Fprint(w, greaderToken(s.greaderSecret(r), "t", exp))
+}
+
+type greaderCategory struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+type greaderSubscription struct {
+	ID         string            `json:"id"`
+	Title      string            `json:"title"`
+	Categories []greaderCategory `json:"categories,omitempty"`
+	URL        string            `json:"url,omitempty"`
+	HTMLURL    string            `json:"htmlUrl,omitempty"`
+	IconURL    string            `json:"iconUrl,omitempty"`
+}
+
+func (s *Server) greaderSubscriptionList(w http.ResponseWriter, r *http.Request) {
+	if !s.greaderAuthenticated(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	var db storage.Storage = s.db(r)
+	folders := make(map[int64]string)
+	for _, f := range db.ListFolders() {
+		folders[f.Id] = f.Title
+	}
+	var subs []greaderSubscription
+	for _, feed := range db.ListFeeds() {
+		sub := greaderSubscription{
+			ID:     fmt.Sprintf("feed/%d", feed.Id),
+			Title:  feed.Title,
+			URL:    feed.FeedLink,
+			HTMLURL: feed.Link,
+		}
+		if feed.FolderId != nil {
+			if title, ok := folders[*feed.FolderId]; ok {
+				id := fmt.Sprintf("user/-/label/%s", title)
+				sub.Categories = append(sub.Categories, greaderCategory{ID: id, Label: title})
+			}
+		}
+		if feed.Icon != nil {
+			sub.IconURL = feed.Icon.DataURI()
+		}
+		subs = append(subs, sub)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"subscriptions": subs})
+}
+
+type greaderTag struct {
+	ID string `json:"id"`
+}
+
+func (s *Server) greaderTagList(w http.ResponseWriter, r *http.Request) {
+	if !s.greaderAuthenticated(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	tags := []greaderTag{{ID: "user/-/state/com.google/starred"}}
+	for _, folder := range s.db(r).ListFolders() {
+		tags = append(tags, greaderTag{ID: fmt.Sprintf("user/-/label/%s", folder.Title)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tags": tags})
+}
+
+// itemRef ids are rendered as unsigned decimal strings in this protocol;
+// parse errors are the caller's concern (validation at the boundary).
+func greaderParseItemID(id string) (int64, bool) {
+	var n int64
+	if _, err := fmt.Sscanf(id, "%d", &n); err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// maps a GReader stream id to an item filter; folder titles are resolved
+// through the given lookup. Returns an error for unsupported streams.
+func greaderStreamFilter(
+	stream string, folders []model.Folder,
+) (model.ItemFilter, error) {
+	var filter model.ItemFilter
+	switch {
+	case stream == "" || stream == "user/-/state/com.google/reading-list":
+		return filter, nil
+	case stream == "user/-/state/com.google/starred":
+		status := model.STARRED
+		filter.Status = &status
+		return filter, nil
+	case strings.HasPrefix(stream, "feed/"):
+		id, ok := greaderParseItemID(strings.TrimPrefix(stream, "feed/"))
+		if !ok {
+			return filter, fmt.Errorf("bad feed id in %q", stream)
+		}
+		filter.FeedID = &id
+		return filter, nil
+	case strings.HasPrefix(stream, "user/-/label/"):
+		title := strings.TrimPrefix(stream, "user/-/label/")
+		for _, f := range folders {
+			if f.Title == title {
+				filter.FolderID = &f.Id
+				return filter, nil
+			}
+		}
+		return filter, fmt.Errorf("unknown label %q", title)
+	}
+	return filter, fmt.Errorf("unsupported stream %q", stream)
+}
+
+func greaderParseSeconds(raw string) (time.Time, bool) {
+	sec, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || sec <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(sec, 0), true
+}
+
+// GReader `n`: default 20, hard cap 500 (docs/design/greader-api.md §3.2)
+const greaderMaxLimit = 500
+
+func greaderParseLimit(raw string) int {
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return 20
+	}
+	if n > greaderMaxLimit {
+		return greaderMaxLimit
+	}
+	return n
+}
+
+func (s *Server) greaderUnreadCount(w http.ResponseWriter, r *http.Request) {
+	if !s.greaderAuthenticated(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	type unreadCount struct {
+		ID    string `json:"id"`
+		Count int64  `json:"count"`
+	}
+	var counts []unreadCount
+	total := int64(0)
+	for _, stat := range s.db(r).FeedStats() {
+		if stat.UnreadCount > 0 {
+			counts = append(counts, unreadCount{ID: fmt.Sprintf("feed/%d", stat.FeedId), Count: stat.UnreadCount})
+			total += stat.UnreadCount
+		}
+	}
+	counts = append(counts, unreadCount{ID: "user/-/state/com.google/reading-list", Count: total})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"max":          1000,
+		"unreadcounts": counts,
+	})
+}
+
+func (s *Server) greaderStreamItemsIDs(w http.ResponseWriter, r *http.Request) {
+	if !s.greaderAuthenticated(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	db := s.db(r)
+	filter, err := greaderStreamFilter(r.FormValue("s"), db.ListFolders())
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprintf(w, "Error=BadParameter\n")
+		return
+	}
+	if xt := r.FormValue("xt"); xt == "user/-/state/com.google/read" {
+		unread := model.UNREAD
+		filter.Status = &unread
+	}
+	if ot := r.FormValue("ot"); ot != "" {
+		date, ok := greaderParseSeconds(ot)
+		if !ok {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprintf(w, "Error=BadParameter\n")
+			return
+		}
+		filter.AfterDate = &date
+	}
+	if nt := r.FormValue("nt"); nt != "" {
+		date, ok := greaderParseSeconds(nt)
+		if !ok {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprintf(w, "Error=BadParameter\n")
+			return
+		}
+		filter.Before = &date
+	}
+	limit := greaderParseLimit(r.FormValue("n"))
+	items, next, err := db.ListItemsCursor(filter, limit, r.FormValue("c"))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprintf(w, "Error=BadParameter\n")
+		return
+	}
+	refs := make([]map[string]string, 0, len(items))
+	for _, item := range items {
+		refs = append(refs, map[string]string{
+			"id": fmt.Sprintf("%d", item.Id),
+		})
+	}
+	resp := map[string]any{"itemRefs": refs}
+	if next != "" {
+		resp["continuation"] = next
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) greaderStreamItemsContents(w http.ResponseWriter, r *http.Request) {
+	if !s.greaderAuthenticated(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	r.ParseForm()
+	ids := r.Form["i"]
+	// over-limit rejected at parse stage, before any query (§4)
+	if len(ids) > greaderMaxLimit {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprintf(w, "Error=BadParameter\n")
+		return
+	}
+	parsed := make([]int64, 0, len(ids))
+	for _, raw := range ids {
+		id, ok := greaderParseItemID(raw)
+		if !ok {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprintf(w, "Error=BadParameter\n")
+			return
+		}
+		parsed = append(parsed, id)
+	}
+	items := s.db(r).ListItemsByIDs(parsed)
+	out := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		out = append(out, map[string]any{
+			"id":         fmt.Sprintf("tag:google.com,2005:reader/item/%d", item.Id),
+			"title":      item.Title,
+			"published":  item.Date.Unix(),
+			"updated":    item.Date.Unix(),
+			"alternate":  []map[string]string{{"href": item.Link}},
+			"summary":    map[string]string{"direction": "ltr", "content": item.Content},
+			"categories": []string{"user/-/state/com.google/reading-list"},
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}

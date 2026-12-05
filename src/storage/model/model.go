@@ -129,6 +129,8 @@ type ItemFilter struct {
 	SinceID  *int64
 	MaxID    *int64
 	Before   *time.Time
+	// inclusive lower date bound (GReader `ot`); pairs with Before (exclusive upper)
+	AfterDate *time.Time
 }
 
 type UpdateItemParams struct {

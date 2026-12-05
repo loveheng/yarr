@@ -1,0 +1,484 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nkanaev/yarr/src/storage"
+	"github.com/nkanaev/yarr/src/storage/model"
+)
+
+func newStarred() *model.ItemStatus {
+	status := model.STARRED
+	return &status
+}
+
+func greaderTestServer(t *testing.T) (*Server, storage.Storage) {
+	t.Helper()
+	server := testServer()
+	db := server.Storage.(*localStorage).storage
+	server.Auth = NewLocalAuthProvider("u", "p", "")
+	return server, db
+}
+
+func greaderLogin(t *testing.T, server *Server) string {
+	t.Helper()
+	form := url.Values{"Email": {"u"}, "Passwd": {"p"}}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest("POST", "/greader/accounts/ClientLogin", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	for _, line := range strings.Split(recorder.Body.String(), "\n") {
+		if strings.HasPrefix(line, "Auth=") {
+			return strings.TrimPrefix(line, "Auth=")
+		}
+	}
+	t.Fatalf("no Auth in response: %q", recorder.Body.String())
+	return ""
+}
+
+func TestGreaderClientLoginSuccess(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	auth := greaderLogin(t, server)
+	if !strings.Contains(auth, ".") {
+		t.Fatalf("malformed token %q", auth)
+	}
+}
+
+func TestGreaderClientLoginBadCredentials(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	form := url.Values{"Email": {"u"}, "Passwd": {"wrong"}}
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest("POST", "/greader/accounts/ClientLogin", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	if !strings.Contains(recorder.Body.String(), "Error=BadAuthentication") {
+		t.Errorf("unexpected body %q", recorder.Body.String())
+	}
+}
+
+func greaderGet(t *testing.T, server *Server, path, auth string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest("GET", path, nil)
+	if auth != "" {
+		request.Header.Set("Authorization", "GoogleLogin auth="+auth)
+	}
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, request)
+	return recorder
+}
+
+func TestGreaderTokenRequiresAuth(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	if recorder := greaderGet(t, server, "/greader/reader/api/0/token", ""); recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+}
+
+func TestGreaderTokenRoundtrip(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	auth := greaderLogin(t, server)
+	recorder := greaderGet(t, server, "/greader/reader/api/0/token", auth)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	tok := strings.TrimSpace(recorder.Body.String())
+	if !greaderVerifyToken(server.greaderSecret(nil), "t", tok) {
+		t.Errorf("issued token failed verification: %q", tok)
+	}
+}
+
+func TestGreaderSubscriptionList(t *testing.T) {
+	server, db := greaderTestServer(t)
+	folder := db.CreateFolder("news")
+	db.CreateFeed(model.CreateFeedParams{Title: "example", Link: "https://example.com", FeedLink: "https://example.com/feed", FolderID: &folder.Id})
+
+	auth := greaderLogin(t, server)
+	recorder := greaderGet(t, server, "/greader/reader/api/0/subscription/list", auth)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	body := recorder.Body.String()
+	for _, want := range []string{`"id":"feed/`, `"title":"example"`, `"user/-/label/news"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body missing %s: %s", want, body)
+		}
+	}
+}
+
+func TestGreaderTagList(t *testing.T) {
+	server, db := greaderTestServer(t)
+	db.CreateFolder("news")
+	auth := greaderLogin(t, server)
+	recorder := greaderGet(t, server, "/greader/reader/api/0/tag/list", auth)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	body := recorder.Body.String()
+	for _, want := range []string{"user/-/state/com.google/starred", "user/-/label/news"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body missing %s: %s", want, body)
+		}
+	}
+}
+
+func TestGreaderAuthRejectsForgedToken(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	forged := "t:9999999999.deadbeef"
+	for _, path := range []string{"/greader/reader/api/0/token", "/greader/reader/api/0/subscription/list", "/greader/reader/api/0/tag/list"} {
+		if recorder := greaderGet(t, server, path, forged); recorder.Code != http.StatusUnauthorized {
+			t.Errorf("%s: forged token got status %d", path, recorder.Code)
+		}
+	}
+}
+
+func greaderCursorTestSeed(t *testing.T, server *Server) {
+	t.Helper()
+	db := server.Storage.(*localStorage).storage
+	folder := db.CreateFolder("news")
+	now := time.Now()
+	for i := 0; i < 3; i++ {
+		db.CreateFeed(model.CreateFeedParams{
+			Title:    fmt.Sprintf("feed%d", i),
+			FeedLink: fmt.Sprintf("http://test.com/feed%d.xml", i),
+			FolderID: &folder.Id,
+		})
+	}
+	items := make([]model.Item, 0, 6)
+	feeds := db.ListFeeds()
+	for i := 0; i < 6; i++ {
+		feed := feeds[i%len(feeds)]
+		items = append(items, model.Item{
+			GUID:   fmt.Sprintf("item%d", i),
+			FeedId: feed.Id,
+			Title:  fmt.Sprintf("title%d", i),
+			Link:   fmt.Sprintf("http://test.com/%d", i),
+			Date:   now.Add(time.Duration(i) * time.Hour),
+			Status: model.UNREAD,
+		})
+	}
+	db.CreateItems(items)
+}
+
+func TestGreaderUnreadCount(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	auth := greaderLogin(t, server)
+	recorder := greaderGet(t, server, "/greader/reader/api/0/unread-count", auth)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	body := recorder.Body.String()
+	for _, want := range []string{`"id":"user/-/state/com.google/reading-list","count":6`, `"id":"feed/`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body missing %s: %s", want, body)
+		}
+	}
+}
+
+func TestGreaderStreamItemsIDsPagination(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	auth := greaderLogin(t, server)
+
+	var seen []string
+	cursor := ""
+	pages := 0
+	for {
+		u := "/greader/reader/api/0/stream/items/ids?n=4"
+		if cursor != "" {
+			u += "&c=" + url.QueryEscape(cursor)
+		}
+		recorder := greaderGet(t, server, u, auth)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("got status %d", recorder.Code)
+		}
+		var resp struct {
+			ItemRefs []struct {
+				ID string `json:"id"`
+			} `json:"itemRefs"`
+			Continuation string `json:"continuation"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("bad json: %v", err)
+		}
+		for _, ref := range resp.ItemRefs {
+			seen = append(seen, ref.ID)
+		}
+		if resp.Continuation == "" {
+			break
+		}
+		cursor = resp.Continuation
+		pages++
+		if pages > 10 {
+			t.Fatal("pagination did not terminate")
+		}
+	}
+
+	if len(seen) != 6 {
+		t.Fatalf("expected 6 items across pages, got %d (%v)", len(seen), seen)
+	}
+	for i := 1; i < len(seen); i++ {
+		if seen[i] == seen[i-1] {
+			t.Errorf("item %q repeated across pages", seen[i])
+		}
+	}
+}
+
+func TestGreaderStreamItemsIDsStarredStream(t *testing.T) {
+	server, db := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	items := db.ListItems(model.ItemFilter{}, 10, false, true)
+	db.UpdateItem(items[0].Id, model.UpdateItemParams{Status: newStarred()})
+
+	auth := greaderLogin(t, server)
+	recorder := greaderGet(t, server, "/greader/reader/api/0/stream/items/ids?s=user/-/state/com.google/starred", auth)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	if !strings.Contains(recorder.Body.String(), fmt.Sprintf(`"id":"%d"`, items[0].Id)) {
+		t.Errorf("starred item missing: %s", recorder.Body.String())
+	}
+}
+
+func TestGreaderStreamItemsIDsUnsupportedStream(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	auth := greaderLogin(t, server)
+	recorder := greaderGet(t, server, "/greader/reader/api/0/stream/items/ids?s=feed/abc", auth)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+}
+
+func TestGreaderStreamItemsContents(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	auth := greaderLogin(t, server)
+
+	recorder := greaderGet(t, server, "/greader/reader/api/0/stream/items/ids?n=2", auth)
+	body := recorder.Body.String()
+	ids := strings.Split(body[strings.Index(body, "["):], `"id":"`)[1:]
+	first := strings.SplitN(ids[0], `"`, 2)[0]
+
+	request := httptest.NewRequest("GET", "/greader/reader/api/0/stream/items/contents?i="+first, nil)
+	request.Header.Set("Authorization", "GoogleLogin auth="+auth)
+	recorder = httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	for _, want := range []string{"tag:google.com,2005:reader/item/", `"title":"`, `"published":`} {
+		if !strings.Contains(recorder.Body.String(), want) {
+			t.Errorf("body missing %s: %s", want, recorder.Body.String())
+		}
+	}
+}
+
+func TestGreaderStreamItemsContentsOverLimit(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	auth := greaderLogin(t, server)
+	query := "?i=" + strings.Repeat("1&i=", 501) + "1"
+	recorder := greaderGet(t, server, "/greader/reader/api/0/stream/items/contents"+query, auth)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+}
+
+// greaderActionToken fetches an Action Token T for the session.
+func greaderActionToken(t *testing.T, server *Server, auth string) string {
+	t.Helper()
+	recorder := greaderGet(t, server, "/greader/reader/api/0/token", auth)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("token endpoint got status %d", recorder.Code)
+	}
+	return strings.TrimSpace(recorder.Body.String())
+}
+
+func greaderPost(t *testing.T, server *Server, auth, path string, form url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest("POST", path, strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if auth != "" {
+		request.Header.Set("Authorization", "GoogleLogin auth="+auth)
+	}
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, request)
+	return recorder
+}
+
+func TestGreaderEditTagMarkReadAndStar(t *testing.T) {
+	server, db := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	auth := greaderLogin(t, server)
+	token := greaderActionToken(t, server, auth)
+	items := db.ListItems(model.ItemFilter{}, 10, false, true)
+
+	form := url.Values{
+		"i": {fmt.Sprintf("%d", items[0].Id), fmt.Sprintf("%d", items[1].Id)},
+		"a": {"com.google/read"},
+		"T": {token},
+	}
+	recorder := greaderPost(t, server, auth, "/greader/reader/api/0/edit-tag", form)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	if got := db.GetItem(items[0].Id).Status; got != model.READ {
+		t.Errorf("item0 status = %v, want read", got)
+	}
+	if got := db.GetItem(items[1].Id).Status; got != model.READ {
+		t.Errorf("item1 status = %v, want read", got)
+	}
+
+	// star one of them
+	form = url.Values{
+		"i": {fmt.Sprintf("%d", items[0].Id)},
+		"a": {"com.google/starred"},
+		"T": {token},
+	}
+	greaderPost(t, server, auth, "/greader/reader/api/0/edit-tag", form)
+	if got := db.GetItem(items[0].Id).Status; got != model.STARRED {
+		t.Errorf("item0 status = %v, want starred", got)
+	}
+
+	// unstar → falls back to unread (lossy single-enum, §3.3)
+	form = url.Values{
+		"i": {fmt.Sprintf("%d", items[0].Id)},
+		"r": {"com.google/starred"},
+		"T": {token},
+	}
+	greaderPost(t, server, auth, "/greader/reader/api/0/edit-tag", form)
+	if got := db.GetItem(items[0].Id).Status; got != model.UNREAD {
+		t.Errorf("item0 status = %v, want unread", got)
+	}
+}
+
+func TestGreaderEditTagComboOrder(t *testing.T) {
+	server, db := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	auth := greaderLogin(t, server)
+	token := greaderActionToken(t, server, auth)
+	item := db.ListItems(model.ItemFilter{}, 1, true, true)[0] // newest, unread
+
+	// r=read + a=starred in one request: final state must be starred
+	form := url.Values{
+		"i": {fmt.Sprintf("%d", item.Id)},
+		"a": {"com.google/starred"},
+		"r": {"com.google/read"},
+		"T": {token},
+	}
+	recorder := greaderPost(t, server, auth, "/greader/reader/api/0/edit-tag", form)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	if got := db.GetItem(item.Id).Status; got != model.STARRED {
+		t.Errorf("item status = %v, want starred", got)
+	}
+}
+
+func TestGreaderEditTagSkipsUnknownItemsAndTags(t *testing.T) {
+	server, db := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	auth := greaderLogin(t, server)
+	token := greaderActionToken(t, server, auth)
+	items := db.ListItems(model.ItemFilter{}, 10, false, true)
+
+	form := url.Values{
+		"i": {"999999", fmt.Sprintf("%d", items[0].Id)},
+		"a": {"com.google/read", "com.google/bogus-tag"},
+		"T": {token},
+	}
+	recorder := greaderPost(t, server, auth, "/greader/reader/api/0/edit-tag", form)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	if got := db.GetItem(items[0].Id).Status; got != model.READ {
+		t.Errorf("item0 status = %v, want read (unknown tag skipped)", got)
+	}
+}
+
+func TestGreaderEditTagExpiredTokenXSRF(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	auth := greaderLogin(t, server)
+
+	form := url.Values{
+		"i": {"1"},
+		"a": {"com.google/read"},
+		"T": {"t:1.deadbeef"},
+	}
+	recorder := greaderPost(t, server, auth, "/greader/reader/api/0/edit-tag", form)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	if !strings.Contains(recorder.Body.String(), "XSRF") {
+		t.Errorf("expected XSRF body, got %q", recorder.Body.String())
+	}
+
+	// missing T → also XSRF
+	form = url.Values{"i": {"1"}, "a": {"com.google/read"}}
+	recorder = greaderPost(t, server, auth, "/greader/reader/api/0/edit-tag", form)
+	if !strings.Contains(recorder.Body.String(), "XSRF") {
+		t.Errorf("expected XSRF body for missing T, got %q", recorder.Body.String())
+	}
+}
+
+func TestGreaderMarkAllRead(t *testing.T) {
+	server, db := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	auth := greaderLogin(t, server)
+	token := greaderActionToken(t, server, auth)
+	feeds := db.ListFeeds()
+
+	// mark one feed's items read via s=feed/<id>
+	form := url.Values{
+		"s": {fmt.Sprintf("feed/%d", feeds[0].Id)},
+		"T": {token},
+	}
+	recorder := greaderPost(t, server, auth, "/greader/reader/api/0/mark-all-as-read", form)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	for _, item := range db.ListItems(model.ItemFilter{}, 10, false, false) {
+		if item.FeedId == feeds[0].Id {
+			continue
+		}
+		if item.Status != model.UNREAD {
+			t.Errorf("item %d outside feed %d should stay unread", item.Id, feeds[0].Id)
+		}
+	}
+}
+
+func TestGreaderMarkAllReadByFolderAndTS(t *testing.T) {
+	server, db := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	auth := greaderLogin(t, server)
+	token := greaderActionToken(t, server, auth)
+
+	// folder scope + ts cutoff: only items dated before ts get read
+	form := url.Values{
+		"s":  {"user/-/label/news"},
+		"ts": {fmt.Sprintf("%d", time.Now().Add(2*time.Hour).Unix())},
+		"T":  {token},
+	}
+	recorder := greaderPost(t, server, auth, "/greader/reader/api/0/mark-all-as-read", form)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	unread := model.UNREAD
+	remaining := db.ListItems(model.ItemFilter{Status: &unread}, 10, false, false)
+	if len(remaining) == 0 {
+		t.Error("ts cutoff should leave newer items unread")
+	}
+}

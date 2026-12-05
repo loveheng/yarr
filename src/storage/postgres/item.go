@@ -150,6 +150,10 @@ func listQueryPredicate(filter model.ItemFilter, newestFirst bool) (string, []an
 		cond = append(cond, fmt.Sprintf("i.date < $%d", next()))
 		args = append(args, filter.Before)
 	}
+	if filter.AfterDate != nil {
+		cond = append(cond, fmt.Sprintf("i.date >= $%d", next()))
+		args = append(args, filter.AfterDate)
+	}
 
 	predicate := "true"
 	if len(cond) > 0 {
@@ -250,6 +254,69 @@ func (s *PostgresStorage) UpdateItem(id int64, params model.UpdateItemParams) bo
 	}
 	_, err := s.db.Exec(`update items set status = $1 where id = $2`, *params.Status, id)
 	return err == nil
+}
+
+// cursor-paginated variant of ListItems, newest-first (docs/design/greader-api.md §4).
+// cursor is an opaque model cursor ("": first page); returned string is the
+// next-page cursor, "" when exhausted. Invalid cursors return an error
+// (protocol layer maps it to 400).
+func (s *PostgresStorage) ListItemsCursor(
+	filter model.ItemFilter,
+	limit int,
+	cursor string,
+) ([]model.Item, string, error) {
+	predicate, args := listQueryPredicate(filter, true)
+	if cursor != "" {
+		id, err := model.DecodeCursor(cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		n := len(args) + 1
+		predicate += fmt.Sprintf(" and (i.date, i.id) < (select date, id from items where id = $%d)", n)
+		args = append(args, id)
+	}
+
+	selectCols := "i.id, i.guid, i.feed_id, i.title, i.link, i.date, i.status, i.media_links, '' as content"
+	query := fmt.Sprintf(`
+		select %s
+		from items i
+		where %s
+		order by date desc, id desc
+		limit %d
+		`, selectCols, predicate, limit+1)
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, "", err
+	}
+	items := make([]model.Item, 0)
+	defer rows.Close()
+	for rows.Next() {
+		var x model.Item
+		err = rows.Scan(
+			&x.Id, &x.GUID, &x.FeedId,
+			&x.Title, &x.Link, &x.Date,
+			&x.Status, (*MediaLinks)(&x.MediaLinks), &x.Content,
+		)
+		if err != nil {
+			return nil, "", err
+		}
+		items = append(items, x)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+
+	next := ""
+	if len(items) > limit {
+		items = items[:limit]
+		last := items[len(items)-1]
+		next = model.EncodeCursor(last.Id)
+	}
+	return items, next, nil
+}
+
+func (s *PostgresStorage) ListItemsByIDs(ids []int64) []model.Item {
+	return s.ListItems(model.ItemFilter{IDs: &ids}, len(ids), false, true)
 }
 
 func (s *PostgresStorage) MarkItemsRead(filter model.MarkFilter) bool {
