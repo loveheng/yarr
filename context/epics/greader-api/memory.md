@@ -11,7 +11,7 @@ last-merge: none
 - [挂载] docs/design/greader-api.md
 
 ## 断点
-- [断点] M1+M2+M3 已落地并全量测试通过（greader.go 9 端点 + 19 单测；Storage 游标分页双后端；sqlite 时间谓词 strftime 规范化修复）；下一步：目标客户端端到端验收（基线未定）→ 定稿后设计文档 status 转 active + `::done` 收尾
+- [断点] M1–M4 已落地：基线客户端定为 Fluent Reader，补齐 stream/contents、user-info、T 可选、完整标签名兼容、条目字段（origin/canonical/crawlTimeMsec/categories）、长格式 ID；协议层按 Fluent Reader 请求序列端到端单测覆盖，全量单测通过。下一步：线上重新部署后由用户在 Fluent Reader GUI 实测 → 通过后设计文档 status 转 active + `::done` 收尾
 
 ## 关键决策
 - [决策] 准入判定 S1 放行、结构性落点 src/server/greader.go（ADR-2026-12-05，context/decisions.md）
@@ -20,6 +20,10 @@ last-merge: none
 - [决策] 状态机：ItemStatus 单值枚举实证，v1 沿用 Fever 有损映射（starred 回退 UNREAD）；实测暴露缺陷则 ADR 迁移 starred 增列
 - [决策] mark-all-as-read：MarkFilter{FolderID,FeedID,Before} 实证已覆盖（model.go:138-143），无需存储增量
 - [决策] 错误码表、Stream ID/ot/nt 方向（ot 含/nt 不含、单位秒）、edit-tag 多 i 宽松幂等（先 r 后 a）均已写死（设计文档 v4）
+- [决策] Fluent Reader 定为验收基线（设计文档 §7）：其 fetchItems 走 stream/contents 而非 items/ids+contents；authenticate 探活 user-info；写请求不发 T 且用完整标签名 `user/-/state/com.google/*`
+- [决策] T 由强制改可选（缺失仅校验 Auth 头，非法仍 XSRF）；Auth 头非 Cookie，浏览器 CSRF 无法伪造
+- [决策] 条目 JSON 补齐 origin.streamId（须等于订阅 id）、canonical[0].href、crawlTimeMsec、read/starred categories；ID 解析兼容长格式 `tag:google.com,2005:reader/item/<16hex>`
+- [坑] 标签后缀匹配 `"/com.google/read"` 对短标签 `"com.google/read"` 不成立，需显式并列匹配，否则旧客户端全部状态回写静默失效
 
 ## 设计文档里程碑
 - docs/design/greader-api.md v4：三轮评审（范围收口/Token 语义/参数映射/状态机/游标协议/安全）全部落实

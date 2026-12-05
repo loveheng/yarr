@@ -107,6 +107,10 @@ func (s *Server) handleGReader(w http.ResponseWriter, r *http.Request) {
 		s.greaderStreamItemsIDs(w, r)
 	case "/greader/reader/api/0/stream/items/contents":
 		s.greaderStreamItemsContents(w, r)
+	case "/greader/reader/api/0/stream/contents":
+		s.greaderStreamContents(w, r)
+	case "/greader/reader/api/0/user-info":
+		s.greaderUserInfo(w, r)
 	case "/greader/reader/api/0/edit-tag":
 		s.greaderEditTag(w, r)
 	case "/greader/reader/api/0/mark-all-as-read":
@@ -116,15 +120,17 @@ func (s *Server) handleGReader(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// write endpoints require the short-lived Action Token T on top of the
-// Auth header; an expired/missing T answers 200 "XSRF" (client dialect:
-// refetch token and retry). Returns false when the request must stop.
+// write endpoints accept the short-lived Action Token T on top of the Auth
+// header when the client sends one; an invalid T answers 200 "XSRF" (client
+// dialect: refetch token and retry). T may be omitted: Fluent Reader (and
+// other GReader clients) only send the Authorization header — the header is
+// not a cookie, so browser CSRF cannot forge it. Returns false on stop.
 func (s *Server) greaderCheckActionToken(w http.ResponseWriter, r *http.Request) bool {
 	if !s.greaderAuthenticated(r) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return false
 	}
-	if !greaderVerifyToken(s.greaderSecret(r), "t", r.FormValue("T")) {
+	if token := r.FormValue("T"); token != "" && !greaderVerifyToken(s.greaderSecret(r), "t", token) {
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, "XSRF")
 		return false
@@ -138,13 +144,15 @@ func greaderApplyTag(db storage.Storage, id int64, add bool, tag string) bool {
 	read := model.READ
 	starred := model.STARRED
 	unread := model.UNREAD
-	switch tag {
-	case "com.google/read":
+	// dialects differ: Reeder sends "com.google/read", Fluent Reader sends
+	// "user/-/state/com.google/read" — accept both suffix forms.
+	switch {
+	case tag == "com.google/read" || strings.HasSuffix(tag, "/com.google/read"):
 		if add {
 			return db.UpdateItem(id, model.UpdateItemParams{Status: &read})
 		}
 		return db.UpdateItem(id, model.UpdateItemParams{Status: &unread})
-	case "com.google/starred":
+	case tag == "com.google/starred" || strings.HasSuffix(tag, "/com.google/starred"):
 		if add {
 			return db.UpdateItem(id, model.UpdateItemParams{Status: &starred})
 		}
@@ -304,8 +312,17 @@ func (s *Server) greaderTagList(w http.ResponseWriter, r *http.Request) {
 // itemRef ids are rendered as unsigned decimal strings in this protocol;
 // parse errors are the caller's concern (validation at the boundary).
 func greaderParseItemID(id string) (int64, bool) {
+	// GReader long form: tag:google.com,2005:reader/item/<16-hex>; some clients
+	// send it verbatim to edit-tag. yarr's own responses use a decimal suffix.
+	const prefix = "tag:google.com,2005:reader/item/"
+	raw := strings.TrimPrefix(id, prefix)
+	if len(raw) == 16 {
+		if u, err := strconv.ParseUint(raw, 16, 64); err == nil && u > 0 {
+			return int64(u), true
+		}
+	}
 	var n int64
-	if _, err := fmt.Sscanf(id, "%d", &n); err != nil || n <= 0 {
+	if _, err := fmt.Sscanf(raw, "%d", &n); err != nil || n <= 0 {
 		return 0, false
 	}
 	return n, true
@@ -352,16 +369,22 @@ func greaderParseSeconds(raw string) (time.Time, bool) {
 	return time.Unix(sec, 0), true
 }
 
-// GReader `n`: default 20, hard cap 500 (docs/design/greader-api.md §3.2)
-const greaderMaxLimit = 500
+const (
+	// `stream/items/ids` and `stream/contents`: default 20, hard cap 1000.
+	// Fluent Reader hardcodes n=1000 and only follows `continuation` when a
+	// full page came back, so a 500 cap would silently truncate its sync.
+	greaderMaxStreamLimit = 1000
+	// `stream/items/contents` max `i` count (docs/design/greader-api.md §4).
+	greaderMaxLimit = 500
+)
 
 func greaderParseLimit(raw string) int {
 	n, err := strconv.Atoi(raw)
 	if err != nil || n < 1 {
 		return 20
 	}
-	if n > greaderMaxLimit {
-		return greaderMaxLimit
+	if n > greaderMaxStreamLimit {
+		return greaderMaxStreamLimit
 	}
 	return n
 }
@@ -390,17 +413,13 @@ func (s *Server) greaderUnreadCount(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) greaderStreamItemsIDs(w http.ResponseWriter, r *http.Request) {
-	if !s.greaderAuthenticated(r) {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-	db := s.db(r)
-	filter, err := greaderStreamFilter(r.FormValue("s"), db.ListFolders())
+// greaderStreamParams translates the shared GReader stream arguments
+// (s/xt/ot/nt/n) into a storage filter. Both stream endpoints use it so their
+// pagination semantics stay identical.
+func (s *Server) greaderStreamParams(r *http.Request) (model.ItemFilter, int, error) {
+	filter, err := greaderStreamFilter(r.FormValue("s"), s.db(r).ListFolders())
 	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		fmt.Fprintf(w, "Error=BadParameter\n")
-		return
+		return filter, 0, err
 	}
 	if xt := r.FormValue("xt"); xt == "user/-/state/com.google/read" {
 		unread := model.UNREAD
@@ -409,22 +428,32 @@ func (s *Server) greaderStreamItemsIDs(w http.ResponseWriter, r *http.Request) {
 	if ot := r.FormValue("ot"); ot != "" {
 		date, ok := greaderParseSeconds(ot)
 		if !ok {
-			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprintf(w, "Error=BadParameter\n")
-			return
+			return filter, 0, fmt.Errorf("bad ot")
 		}
 		filter.AfterDate = &date
 	}
 	if nt := r.FormValue("nt"); nt != "" {
 		date, ok := greaderParseSeconds(nt)
 		if !ok {
-			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprintf(w, "Error=BadParameter\n")
-			return
+			return filter, 0, fmt.Errorf("bad nt")
 		}
 		filter.Before = &date
 	}
-	limit := greaderParseLimit(r.FormValue("n"))
+	return filter, greaderParseLimit(r.FormValue("n")), nil
+}
+
+func (s *Server) greaderStreamItemsIDs(w http.ResponseWriter, r *http.Request) {
+	if !s.greaderAuthenticated(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	filter, limit, err := s.greaderStreamParams(r)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprintf(w, "Error=BadParameter\n")
+		return
+	}
+	db := s.db(r)
 	items, next, err := db.ListItemsCursor(filter, limit, r.FormValue("c"))
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
@@ -442,6 +471,46 @@ func (s *Server) greaderStreamItemsIDs(w http.ResponseWriter, r *http.Request) {
 		resp["continuation"] = next
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// greaderItemMap renders one item in the shape GReader clients consume.
+// Fluent Reader requires origin.streamId (matched against the subscription
+// id), canonical[0].href, crawlTimeMsec and status-bearing categories.
+func greaderItemMap(item model.Item, feed model.Feed) map[string]any {
+	streamID := fmt.Sprintf("feed/%d", feed.Id)
+	categories := []string{"user/-/state/com.google/reading-list", streamID}
+	switch item.Status {
+	case model.READ:
+		categories = append(categories, "user/-/state/com.google/read")
+	case model.STARRED:
+		categories = append(categories, "user/-/state/com.google/starred")
+	}
+	links := []map[string]string{{"href": item.Link}}
+	return map[string]any{
+		"id":            fmt.Sprintf("tag:google.com,2005:reader/item/%d", item.Id),
+		"title":         item.Title,
+		"published":     item.Date.Unix(),
+		"updated":       item.Date.Unix(),
+		"crawlTimeMsec": fmt.Sprintf("%d", item.Date.UnixMilli()),
+		"canonical":     links,
+		"alternate":     links,
+		"origin": map[string]any{
+			"streamId": streamID,
+			"title":    feed.Title,
+			"htmlUrl":  feed.Link,
+		},
+		"summary":    map[string]string{"direction": "ltr", "content": item.Content},
+		"categories": categories,
+		"author":     "",
+	}
+}
+
+func (s *Server) greaderFeedLookup(db storage.Storage) map[int64]model.Feed {
+	feeds := make(map[int64]model.Feed)
+	for _, feed := range db.ListFeeds() {
+		feeds[feed.Id] = feed
+	}
+	return feeds
 }
 
 func (s *Server) greaderStreamItemsContents(w http.ResponseWriter, r *http.Request) {
@@ -467,18 +536,60 @@ func (s *Server) greaderStreamItemsContents(w http.ResponseWriter, r *http.Reque
 		}
 		parsed = append(parsed, id)
 	}
-	items := s.db(r).ListItemsByIDs(parsed)
+	db := s.db(r)
+	feeds := s.greaderFeedLookup(db)
+	items := db.ListItemsByIDs(parsed)
 	out := make([]map[string]any, 0, len(items))
 	for _, item := range items {
-		out = append(out, map[string]any{
-			"id":         fmt.Sprintf("tag:google.com,2005:reader/item/%d", item.Id),
-			"title":      item.Title,
-			"published":  item.Date.Unix(),
-			"updated":    item.Date.Unix(),
-			"alternate":  []map[string]string{{"href": item.Link}},
-			"summary":    map[string]string{"direction": "ltr", "content": item.Content},
-			"categories": []string{"user/-/state/com.google/reading-list"},
-		})
+		out = append(out, greaderItemMap(item, feeds[item.FeedId]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+// greaderStreamContents is the stream-reading endpoint Fluent Reader uses in
+// fetchItems (no `s` means the whole reading list). It shares filter/pagination
+// semantics with stream/items/ids but returns full item payloads.
+func (s *Server) greaderStreamContents(w http.ResponseWriter, r *http.Request) {
+	if !s.greaderAuthenticated(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	filter, limit, err := s.greaderStreamParams(r)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprintf(w, "Error=BadParameter\n")
+		return
+	}
+	db := s.db(r)
+	items, next, err := db.ListItemsCursor(filter, limit, r.FormValue("c"))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprintf(w, "Error=BadParameter\n")
+		return
+	}
+	feeds := s.greaderFeedLookup(db)
+	out := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		out = append(out, greaderItemMap(item, feeds[item.FeedId]))
+	}
+	resp := map[string]any{"items": out}
+	if next != "" {
+		resp["continuation"] = next
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) greaderUserInfo(w http.ResponseWriter, r *http.Request) {
+	if !s.greaderAuthenticated(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"userId":     "1",
+		"userName":   "reader",
+		"userEmail":  "",
+		"isPremium":  false,
+		"profileId":  "1",
+		"readerType": "Reader",
+	})
 }

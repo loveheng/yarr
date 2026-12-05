@@ -49,7 +49,8 @@ updated: 2026-12-05
 |---|---|---|
 | ClientLogin 用户名/密码错误 | 403 | `Error=BadAuthentication`（纯文本表单格式） |
 | `/reader/api/0/*` 未鉴权或 Auth Token 过期 | 401 | 空体或 `Error=AuthRequired` |
-| 写接口 T 缺失/过期 | 200 | `XSRF`（方言惯例，非错误） |
+| 写接口 T 非法/过期 | 200 | `XSRF`（方言惯例，非错误） |
+| 写接口 T 缺失 | 正常处理 | 仅校验 `Authorization` 头（Fluent Reader 等客户端不发送 T，见 §7） |
 | 参数非法（id/limit/ts/tag 解析失败） | 400 | `Error=BadParameter` |
 | `stream/items/contents` id 数超限 | 400 | `Error=BadParameter` |
 
@@ -66,6 +67,8 @@ updated: 2026-12-05
 | `/greader/reader/api/0/unread-count` | GET | `Storage.FeedStats()` | M2 |
 | `/greader/reader/api/0/stream/items/ids` | GET | `Storage.ListItems(filter, limit, …)`（§3.2/§4 映射） | M2 |
 | `/greader/reader/api/0/stream/items/contents` | GET/POST | `Storage.ListItems`（按 id 批量取，上限 §4） | M2 |
+| `/greader/reader/api/0/stream/contents` | GET | `Storage.ListItemsCursor`（流内直接取全文，§7） | M4 |
+| `/greader/reader/api/0/user-info` | GET | 鉴权探活；Fluent Reader `authenticate` 依赖其返回 200（§7） | M4 |
 | `/greader/reader/api/0/edit-tag` | POST | `Storage.UpdateItem` / `MarkItemsRead`（§3.3） | M3 |
 | `/greader/reader/api/0/mark-all-as-read` | POST | `Storage.MarkItemsRead(filter)`（§3.3） | M3 |
 
@@ -78,7 +81,7 @@ updated: 2026-12-05
 | `s=feed/<id>` | 单订阅源 | `ItemFilter{FeedID: id}` |
 | `s=user/-/label/<folder>` | 分组流 | 文件夹下多 feed **单条 SQL 归并**（`IN (feed_ids)` 按 `(date, id)` 全局排序）——禁止逐 feed 查询后内存拼装（分页会错位） |
 | `xt=user/-/state/com.google/read` | 排除已读 | `ItemFilter{Unread: true}`（既有未读过滤位） |
-| `n` | 数量上限 | `ListItems` 的 `limit`；**缺省 20，上限 500**（超限按 500 截断还是 400：按 500 截断，宽容处理） |
+| `n` | 数量上限 | `ListItemsCursor` 的 `limit`；**缺省 20，流上限 1000**（Fluent Reader 硬编码 `n=1000` 且仅满页才续读，见 §7）；`stream/items/contents` 的 `i` 数上限仍为 500 |
 | `ot` / `nt` | 起始/截止时间边界 | `ot` = 起始（**含**，Date ≥ ot）、`nt` = 截止（**不含**，Date < nt）；**时间戳单位写死为秒**（GReader 历史方言有微秒实现——以目标客户端实测为准校正，偏差回填本档）；二者均可缺省 |
 | `s` 缺省 | 未传 `s` 时 | 默认 `user/-/state/com.google/reading-list`（全站流） |
 | `c`（continuation） | 翻页游标 | §4 游标协议 |
@@ -108,9 +111,9 @@ updated: 2026-12-05
 
 ## 4. 存储增量与分页机制
 
-- **continuation 游标结构**：`c = base64(last_date_unix_seconds + ":" + last_item_id)`。
+- **continuation 游标结构**：`c = base64url(last_item_id)`（实现实证；原 `date:id` 草案因 sqlite/postgres 日期文本绑定差异废弃）。`(date, id)` 二元组由存储层按 id 子查询解析，规避跨后端比较不一致。
   - **默认排序方向（写死）**：最新优先——`ORDER BY date DESC, id DESC`。
-  - **续读谓词（倒序）**：`WHERE (date < :last_date) OR (date = :last_date AND id < :last_id)`，同 `(date, id)` 复合索引对齐。
+  - **续读谓词（倒序）**：`WHERE (date, id) < (SELECT date, id FROM items WHERE id = :cursor_id)`。
   - **非法游标**：base64 解码失败或格式不符（缺 `:`、非整数）→ `400 BadParameter`（§3.0 表），**不按首页处理**（防静默重读）。
   - 到达末尾时响应**省略 continuation 字段**（客户端约定语义）。
 - **`stream/items/ids` 响应结构**：`{"itemRefs": [{"id": "<hex/int>", "directStreamIds": [...], "timestampUsec": "<秒*1e6 字符串>"}...], "continuation": "<c>"}`——字段完整度按目标客户端方言裁剪（部分客户端只要求 `id` 数组 + `continuation`），M2 实测定稿后回填示例。
@@ -142,6 +145,30 @@ ListItemsByIDs(ids []int64) ([]model.Item, error)
 
 - **M1**：鉴权 + 骨架 + 订阅/分组列表（ClientLogin、token、subscription/list、tag/list）
 - **M2**：流读取（unread-count、stream/items/ids、stream/items/contents）+ Storage continuation 扩展
-- **M3**：状态回写（edit-tag、mark-all-as-read）+ 目标客户端端到端验收
+- **M3**：状态回写（edit-tag、mark-all-as-read）
+- **M4**：目标客户端（Fluent Reader）端到端验收与方言补齐（stream/contents、user-info、T 可选、条目字段）
 
-每个里程碑交付即跑质检流水线（`yarr-workflow` §提交前质检），M3 收尾触发 `::done` 与索引回填（`docs/project/index.md` 代码落点表）。
+每个里程碑交付即跑质检流水线（`yarr-workflow` §提交前质检），M4 收尾触发 `::done` 与索引回填（`docs/project/index.md` 代码落点表）。
+
+## 7. 目标客户端基线：Fluent Reader
+
+2026-12-05 确定验收基线为 Fluent Reader（桌面端，`SyncService.GReader`）。其源码（`src/scripts/models/services/greader.ts`）暴露三处与本设计的原 v1 口径不一致，已按客户端方言补齐：
+
+| 差异 | 客户端行为 | 服务端调整 |
+|---|---|---|
+| 条目抓取端点 | `fetchItems()` 请求 `GET /reader/api/0/stream/contents?output=json&n=<limit>&ot=<lastFetched>&c=<c>`，**不使用** `stream/items/ids` + `stream/items/contents` | 新增 `stream/contents`，复用 `greaderStreamParams` 与 `ListItemsCursor`，与 items/ids 共享过滤/分页语义 |
+| 鉴权探活 | `authenticate()` 请求 `/reader/api/0/user-info`，仅检查 HTTP 200 | 新增 `user-info`（需 Auth 头），返回既有 GReader 字段形态 |
+| 写接口 T | `editTag()` / `markAllRead()` 只发 `Authorization: GoogleLogin auth=...`，**不发 T** | T 改为可选：缺失时仅校验 Auth 头；提供但非法/过期仍返回 200 `XSRF`。鉴权头不是 Cookie，浏览器 CSRF 无法伪造，故不降低安全水位 |
+| 写接口 tag 名 | `editTag()` 发 `user/-/state/com.google/read`（完整流 ID），而非短名 `com.google/read` | `greaderApplyTag` 改为后缀匹配 `/com.google/read`、`/com.google/starred`，两种写法都接受；不支持的自定义 tag 仍静默跳过 |
+
+`stream/contents`（以及 `stream/items/contents`）的条目 JSON 必须包含 Fluent Reader 直接解引用的字段，缺失任一都会导致条目被静默丢弃：
+
+- `origin.streamId`：必须与 `subscription/list` 的 `s.id`（`feed/<id>`）完全一致——客户端用它反查本地订阅源；
+- `canonical[0].href`：客户端直接取 `[0].href`，非空；
+- `crawlTimeMsec`：毫秒时间戳**字符串**（`parseInt` 解析），并作为下次 `ot` 回传；
+- `categories`：至少含 `user/-/state/com.google/reading-list` 与所属 `feed/<id>`；`com.google/read` / `com.google/starred` 用于还原本地已读/星标态；
+- `id`：`tag:google.com,2005:reader/item/<十进制>`，`compactId(useInt64=false)` 取末段后与 `itemRefs[].id` 一致。
+
+**ID 双向兼容**：`greaderParseItemID` 同时接受短十进制与 GReader 长格式（`tag:google.com,2005:reader/item/<16 位十六进制>`），避免客户端把长格式原样回传给 `edit-tag` 时静默跳过。
+
+**验收方式**：协议层用 `src/server/greader_test.go` 的 Fluent Reader 请求序列单测覆盖；GUI 端到端待在装有 Fluent Reader 的机器上进行，本轮不宣称 GUI 实测通过。

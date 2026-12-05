@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -408,13 +409,14 @@ func TestGreaderEditTagSkipsUnknownItemsAndTags(t *testing.T) {
 	}
 }
 
-func TestGreaderEditTagExpiredTokenXSRF(t *testing.T) {
-	server, _ := greaderTestServer(t)
+func TestGreaderEditTokenSemantics(t *testing.T) {
+	server, db := greaderTestServer(t)
 	greaderCursorTestSeed(t, server)
 	auth := greaderLogin(t, server)
+	item := db.ListItems(model.ItemFilter{}, 1, true, false)[0]
 
 	form := url.Values{
-		"i": {"1"},
+		"i": {fmt.Sprintf("%d", item.Id)},
 		"a": {"com.google/read"},
 		"T": {"t:1.deadbeef"},
 	}
@@ -423,14 +425,20 @@ func TestGreaderEditTagExpiredTokenXSRF(t *testing.T) {
 		t.Fatalf("got status %d", recorder.Code)
 	}
 	if !strings.Contains(recorder.Body.String(), "XSRF") {
-		t.Errorf("expected XSRF body, got %q", recorder.Body.String())
+		t.Errorf("expected XSRF body for invalid T, got %q", recorder.Body.String())
+	}
+	if got := db.GetItem(item.Id).Status; got != model.UNREAD {
+		t.Errorf("invalid T must not change status, got %v", got)
 	}
 
-	// missing T → also XSRF
-	form = url.Values{"i": {"1"}, "a": {"com.google/read"}}
+	// missing T is accepted: Fluent Reader only sends the Authorization header
+	form = url.Values{"i": {fmt.Sprintf("%d", item.Id)}, "a": {"com.google/read"}}
 	recorder = greaderPost(t, server, auth, "/greader/reader/api/0/edit-tag", form)
-	if !strings.Contains(recorder.Body.String(), "XSRF") {
-		t.Errorf("expected XSRF body for missing T, got %q", recorder.Body.String())
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"ok":true`) {
+		t.Fatalf("missing T should succeed, got %d %q", recorder.Code, recorder.Body.String())
+	}
+	if got := db.GetItem(item.Id).Status; got != model.READ {
+		t.Errorf("missing T should still mark read, got %v", got)
 	}
 }
 
@@ -480,5 +488,260 @@ func TestGreaderMarkAllReadByFolderAndTS(t *testing.T) {
 	remaining := db.ListItems(model.ItemFilter{Status: &unread}, 10, false, false)
 	if len(remaining) == 0 {
 		t.Error("ts cutoff should leave newer items unread")
+	}
+}
+
+func TestGreaderUserInfo(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	auth := greaderLogin(t, server)
+	recorder := greaderGet(t, server, "/greader/reader/api/0/user-info", auth)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	if !strings.Contains(recorder.Body.String(), `"userId"`) {
+		t.Errorf("unexpected body %s", recorder.Body.String())
+	}
+	if recorder = greaderGet(t, server, "/greader/reader/api/0/user-info", ""); recorder.Code != http.StatusUnauthorized {
+		t.Errorf("unauthenticated user-info got status %d", recorder.Code)
+	}
+}
+
+func TestGreaderStreamContentsFluentReaderFields(t *testing.T) {
+	server, db := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	items := db.ListItems(model.ItemFilter{}, 10, true, true)
+	db.UpdateItem(items[0].Id, model.UpdateItemParams{Status: newStarred()})
+	auth := greaderLogin(t, server)
+
+	recorder := greaderGet(t, server, "/greader/reader/api/0/stream/contents?output=json&n=4", auth)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	var resp struct {
+		Items []struct {
+			ID            string `json:"id"`
+			Canonical     []struct {
+				Href string `json:"href"`
+			} `json:"canonical"`
+			CrawlTimeMsec string `json:"crawlTimeMsec"`
+			Origin        struct {
+				StreamID string `json:"streamId"`
+			} `json:"origin"`
+			Summary    struct{ Content string `json:"content"` } `json:"summary"`
+			Categories []string `json:"categories"`
+			Published  int64    `json:"published"`
+		} `json:"items"`
+		Continuation string `json:"continuation"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("bad json: %v", err)
+	}
+	if len(resp.Items) != 4 {
+		t.Fatalf("expected 4 items, got %d", len(resp.Items))
+	}
+	feedIDs := make(map[string]bool)
+	for _, feed := range db.ListFeeds() {
+		feedIDs[fmt.Sprintf("feed/%d", feed.Id)] = true
+	}
+	starredSeen := false
+	for _, item := range resp.Items {
+		if !strings.HasPrefix(item.ID, "tag:google.com,2005:reader/item/") {
+			t.Errorf("bad item id %q", item.ID)
+		}
+		if len(item.Canonical) == 0 || item.Canonical[0].Href == "" {
+			t.Errorf("missing canonical href for %q", item.ID)
+		}
+		if _, err := strconv.ParseInt(item.CrawlTimeMsec, 10, 64); err != nil {
+			t.Errorf("bad crawlTimeMsec %q: %v", item.CrawlTimeMsec, err)
+		}
+		if !feedIDs[item.Origin.StreamID] {
+			t.Errorf("origin.streamId %q not found in subscriptions", item.Origin.StreamID)
+		}
+		if item.Published <= 0 {
+			t.Errorf("missing published for %q", item.ID)
+		}
+		has := func(want string) bool {
+			for _, c := range item.Categories {
+				if c == want {
+					return true
+				}
+			}
+			return false
+		}
+		if !has("user/-/state/com.google/reading-list") || !has(item.Origin.StreamID) {
+			t.Errorf("categories missing stream tags: %v", item.Categories)
+		}
+		if has("user/-/state/com.google/starred") {
+			starredSeen = true
+		}
+	}
+	if !starredSeen {
+		t.Error("starred item should carry the starred category")
+	}
+	if resp.Continuation == "" {
+		t.Error("expected continuation with more items available")
+	}
+}
+
+func TestGreaderStreamContentsPaginationAndFilter(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	auth := greaderLogin(t, server)
+
+	seen := make(map[string]bool)
+	cursor := ""
+	for page := 0; page < 10; page++ {
+		path := "/greader/reader/api/0/stream/contents?n=2&xt=user/-/state/com.google/read"
+		if cursor != "" {
+			path += "&c=" + url.QueryEscape(cursor)
+		}
+		recorder := greaderGet(t, server, path, auth)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("got status %d", recorder.Code)
+		}
+		var resp struct {
+			Items []struct {
+				ID string `json:"id"`
+			} `json:"items"`
+			Continuation string `json:"continuation"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("bad json: %v", err)
+		}
+		for _, item := range resp.Items {
+			if seen[item.ID] {
+				t.Errorf("item repeated across pages: %s", item.ID)
+			}
+			seen[item.ID] = true
+		}
+		if resp.Continuation == "" {
+			break
+		}
+		cursor = resp.Continuation
+	}
+	if len(seen) != 6 {
+		t.Errorf("expected 6 unread items across pages, got %d", len(seen))
+	}
+
+	recorder := greaderGet(t, server, "/greader/reader/api/0/stream/contents?s=feed/abc", auth)
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("bad stream got status %d", recorder.Code)
+	}
+}
+
+func TestGreaderParseItemIDLongForm(t *testing.T) {
+	cases := map[string]int64{
+		"156283":                                      156283,
+		"tag:google.com,2005:reader/item/156283":      156283,
+		"tag:google.com,2005:reader/item/0000000000000001": 1,
+	}
+	for raw, want := range cases {
+		got, ok := greaderParseItemID(raw)
+		if !ok || got != want {
+			t.Errorf("greaderParseItemID(%q) = %d, %v; want %d", raw, got, ok, want)
+		}
+	}
+	for _, raw := range []string{"", "abc", "tag:google.com,2005:reader/item/zz"} {
+		if _, ok := greaderParseItemID(raw); ok {
+			t.Errorf("greaderParseItemID(%q) unexpectedly succeeded", raw)
+		}
+	}
+}
+
+func TestGreaderParseLimit(t *testing.T) {
+	for raw, want := range map[string]int{"": 20, "0": 20, "nope": 20, "37": 37, "5000": 1000} {
+		if got := greaderParseLimit(raw); got != want {
+			t.Errorf("greaderParseLimit(%q) = %d, want %d", raw, got, want)
+		}
+	}
+}
+
+// Mirrors the request sequence in Fluent Reader's greader.ts: authenticate →
+// updateSources → syncItems → fetchItems → markRead. The client never sends T
+// and uses full "user/-/state/com.google/*" tags on writeback.
+func TestGreaderFluentReaderFlow(t *testing.T) {
+	server, db := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	auth := greaderLogin(t, server)
+
+	if rec := greaderGet(t, server, "/greader/reader/api/0/user-info", auth); rec.Code != http.StatusOK {
+		t.Fatalf("user-info got %d", rec.Code)
+	}
+
+	rec := greaderGet(t, server, "/greader/reader/api/0/subscription/list?output=json", auth)
+	var subs struct {
+		Subscriptions []struct {
+			ID string `json:"id"`
+		} `json:"subscriptions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &subs); err != nil {
+		t.Fatalf("bad json: %v", err)
+	}
+	streamIDs := make(map[string]bool)
+	for _, sub := range subs.Subscriptions {
+		streamIDs[sub.ID] = true
+	}
+	if len(streamIDs) == 0 {
+		t.Fatal("no subscriptions returned")
+	}
+
+	rec = greaderGet(t, server, "/greader/reader/api/0/stream/items/ids?output=json&s=user%2F-%2Fstate%2Fcom.google%2Freading-list&xt=user%2F-%2Fstate%2Fcom.google%2Fread&n=1000", auth)
+	var refs struct {
+		ItemRefs []struct {
+			ID string `json:"id"`
+		} `json:"itemRefs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &refs); err != nil {
+		t.Fatalf("bad json: %v", err)
+	}
+	if len(refs.ItemRefs) != 6 {
+		t.Fatalf("expected 6 unread item refs, got %d", len(refs.ItemRefs))
+	}
+
+	rec = greaderGet(t, server, "/greader/reader/api/0/stream/contents?output=json&n=1000", auth)
+	var content struct {
+		Items []struct {
+			ID            string `json:"id"`
+			Origin        struct {
+				StreamID string `json:"streamId"`
+			} `json:"origin"`
+			Canonical     []struct{ Href string `json:"href"` } `json:"canonical"`
+			CrawlTimeMsec string `json:"crawlTimeMsec"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &content); err != nil {
+		t.Fatalf("bad json: %v", err)
+	}
+	if len(content.Items) != 6 {
+		t.Fatalf("expected 6 items, got %d", len(content.Items))
+	}
+	for _, item := range content.Items {
+		if !streamIDs[item.Origin.StreamID] {
+			t.Errorf("origin %q not found in subscriptions", item.Origin.StreamID)
+		}
+		if len(item.Canonical) == 0 || item.Canonical[0].Href == "" {
+			t.Errorf("missing canonical href for %s", item.ID)
+		}
+		if _, err := strconv.ParseInt(item.CrawlTimeMsec, 10, 64); err != nil {
+			t.Errorf("bad crawlTimeMsec %q: %v", item.CrawlTimeMsec, err)
+		}
+	}
+
+	const prefix = "tag:google.com,2005:reader/item/"
+	serviceRef := strings.TrimPrefix(content.Items[0].ID, prefix)
+	id, ok := greaderParseItemID(serviceRef)
+	if !ok {
+		t.Fatalf("bad serviceRef %q", serviceRef)
+	}
+	form := url.Values{
+		"i": {serviceRef},
+		"a": {"user/-/state/com.google/read"},
+	}
+	rec = greaderPost(t, server, auth, "/greader/reader/api/0/edit-tag", form)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("markRead got %d %q", rec.Code, rec.Body.String())
+	}
+	if got := db.GetItem(id).Status; got != model.READ {
+		t.Errorf("markRead status = %v, want read", got)
 	}
 }
