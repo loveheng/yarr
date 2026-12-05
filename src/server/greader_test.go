@@ -182,10 +182,35 @@ func TestGreaderUnreadCount(t *testing.T) {
 		t.Fatalf("got status %d", recorder.Code)
 	}
 	body := recorder.Body.String()
-	for _, want := range []string{`"id":"user/-/state/com.google/reading-list","count":6`, `"id":"feed/`} {
+	for _, want := range []string{`"id":"user/-/state/com.google/reading-list","count":6`, `"id":"feed/`, `"newestItemTimestampUsec":"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %s: %s", want, body)
 		}
+	}
+	var resp struct {
+		NewestItemTimestampUsec string `json:"newestItemTimestampUsec"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("bad json: %v", err)
+	}
+	ts, err := strconv.ParseInt(resp.NewestItemTimestampUsec, 10, 64)
+	if err != nil || ts <= 0 {
+		t.Errorf("bad newestItemTimestampUsec %q: %v", resp.NewestItemTimestampUsec, err)
+	}
+}
+
+func TestGreaderUnreadCountNoUnreadTimestamp(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	auth := greaderLogin(t, server)
+	recorder := greaderGet(t, server, "/greader/reader/api/0/unread-count", auth)
+	var resp struct {
+		NewestItemTimestampUsec string `json:"newestItemTimestampUsec"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("bad json: %v", err)
+	}
+	if resp.NewestItemTimestampUsec != "0" {
+		t.Errorf("no unread items should report \"0\", got %q", resp.NewestItemTimestampUsec)
 	}
 }
 
@@ -208,7 +233,9 @@ func TestGreaderStreamItemsIDsPagination(t *testing.T) {
 		}
 		var resp struct {
 			ItemRefs []struct {
-				ID string `json:"id"`
+				ID              string   `json:"id"`
+				DirectStreamIDs []string `json:"directStreamIds"`
+				TimestampUsec   string   `json:"timestampUsec"`
 			} `json:"itemRefs"`
 			Continuation string `json:"continuation"`
 		}
@@ -217,6 +244,12 @@ func TestGreaderStreamItemsIDsPagination(t *testing.T) {
 		}
 		for _, ref := range resp.ItemRefs {
 			seen = append(seen, ref.ID)
+			if len(ref.DirectStreamIDs) == 0 || !strings.HasPrefix(ref.DirectStreamIDs[0], "feed/") {
+				t.Errorf("item %s missing directStreamIds: %v", ref.ID, ref.DirectStreamIDs)
+			}
+			if ts, err := strconv.ParseInt(ref.TimestampUsec, 10, 64); err != nil || ts <= 0 {
+				t.Errorf("item %s bad timestampUsec %q: %v", ref.ID, ref.TimestampUsec, err)
+			}
 		}
 		if resp.Continuation == "" {
 			break
@@ -645,6 +678,61 @@ func TestGreaderParseItemIDLongForm(t *testing.T) {
 		if _, ok := greaderParseItemID(raw); ok {
 			t.Errorf("greaderParseItemID(%q) unexpectedly succeeded", raw)
 		}
+	}
+}
+
+// Fluent Reader echoes the first item's crawlTimeMsec back as `ot` on the next
+// sync, and breaks its loop when it sees that item (lastId). `ot` must therefore
+// be exclusive, otherwise the whole page is discarded and the list is empty.
+func TestGreaderStreamContentsOTExclusive(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	auth := greaderLogin(t, server)
+
+	first := greaderGet(t, server, "/greader/reader/api/0/stream/contents?n=2", auth)
+	var page struct {
+		Items []struct {
+			ID            string `json:"id"`
+			CrawlTimeMsec string `json:"crawlTimeMsec"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &page); err != nil {
+		t.Fatalf("bad json: %v", err)
+	}
+	if len(page.Items) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(page.Items))
+	}
+	lastID := page.Items[0].ID
+	ot := page.Items[0].CrawlTimeMsec
+	ms, err := strconv.ParseInt(ot, 10, 64)
+	if err != nil {
+		t.Fatalf("bad crawlTimeMsec %q: %v", ot, err)
+	}
+
+	// a new article arrives after the previous sync
+	db := server.Storage.(*localStorage).storage
+	feed := db.ListFeeds()[0]
+	db.CreateItems([]model.Item{{
+		GUID: "arrived-later", FeedId: feed.Id, Title: "new",
+		Date: time.UnixMilli(ms).Add(2 * time.Hour), Status: model.UNREAD,
+	}})
+
+	next := greaderGet(t, server, fmt.Sprintf("/greader/reader/api/0/stream/contents?n=100&ot=%d", ms/1000), auth)
+	var second struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(next.Body.Bytes(), &second); err != nil {
+		t.Fatalf("bad json: %v", err)
+	}
+	for _, item := range second.Items {
+		if item.ID == lastID {
+			t.Errorf("ot=%s must exclude lastId %s, but it was returned", ot, lastID)
+		}
+	}
+	if len(second.Items) == 0 {
+		t.Error("expected the remaining items after the first page")
 	}
 }
 

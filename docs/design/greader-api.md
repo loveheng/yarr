@@ -64,7 +64,7 @@ updated: 2026-12-05
 | `/greader/reader/api/0/token` | GET | 签发 Action Token（T） | M1 |
 | `/greader/reader/api/0/subscription/list` | GET | `Storage.ListFeeds()` | M1 |
 | `/greader/reader/api/0/tag/list` | GET | `Storage.ListFolders()` | M1 |
-| `/greader/reader/api/0/unread-count` | GET | `Storage.FeedStats()` | M2 |
+| `/greader/reader/api/0/unread-count` | GET | `Storage.FeedStats()` + 最新未读条目微秒时间戳（M4） | M2 |
 | `/greader/reader/api/0/stream/items/ids` | GET | `Storage.ListItems(filter, limit, …)`（§3.2/§4 映射） | M2 |
 | `/greader/reader/api/0/stream/items/contents` | GET/POST | `Storage.ListItems`（按 id 批量取，上限 §4） | M2 |
 | `/greader/reader/api/0/stream/contents` | GET | `Storage.ListItemsCursor`（流内直接取全文，§7） | M4 |
@@ -82,7 +82,7 @@ updated: 2026-12-05
 | `s=user/-/label/<folder>` | 分组流 | 文件夹下多 feed **单条 SQL 归并**（`IN (feed_ids)` 按 `(date, id)` 全局排序）——禁止逐 feed 查询后内存拼装（分页会错位） |
 | `xt=user/-/state/com.google/read` | 排除已读 | `ItemFilter{Unread: true}`（既有未读过滤位） |
 | `n` | 数量上限 | `ListItemsCursor` 的 `limit`；**缺省 20，流上限 1000**（Fluent Reader 硬编码 `n=1000` 且仅满页才续读，见 §7）；`stream/items/contents` 的 `i` 数上限仍为 500 |
-| `ot` / `nt` | 起始/截止时间边界 | `ot` = 起始（**含**，Date ≥ ot）、`nt` = 截止（**不含**，Date < nt）；**时间戳单位写死为秒**（GReader 历史方言有微秒实现——以目标客户端实测为准校正，偏差回填本档）；二者均可缺省 |
+| `ot` / `nt` | 起始/截止时间边界 | `ot` = 起始（**不含**，Date > ot）、`nt` = 截止（**不含**，Date < nt）；**时间戳单位写死为秒**。v4 原定 `ot` 含边界，Fluent Reader 实测暴露缺陷：它把上一轮首项 `crawlTimeMsec` 回传为 `ot`，并在遇到该项（lastId）时 break——含边界会重返该项导致整页被丢弃、列表空白。协议层对 `ot` 加 1 秒实现不含边界（`AfterDate` 存储层为 `>=`） |
 | `s` 缺省 | 未传 `s` 时 | 默认 `user/-/state/com.google/reading-list`（全站流） |
 | `c`（continuation） | 翻页游标 | §4 游标协议 |
 
@@ -116,7 +116,7 @@ updated: 2026-12-05
   - **续读谓词（倒序）**：`WHERE (date, id) < (SELECT date, id FROM items WHERE id = :cursor_id)`。
   - **非法游标**：base64 解码失败或格式不符（缺 `:`、非整数）→ `400 BadParameter`（§3.0 表），**不按首页处理**（防静默重读）。
   - 到达末尾时响应**省略 continuation 字段**（客户端约定语义）。
-- **`stream/items/ids` 响应结构**：`{"itemRefs": [{"id": "<hex/int>", "directStreamIds": [...], "timestampUsec": "<秒*1e6 字符串>"}...], "continuation": "<c>"}`——字段完整度按目标客户端方言裁剪（部分客户端只要求 `id` 数组 + `continuation`），M2 实测定稿后回填示例。
+- **`stream/items/ids` 响应结构**：`{"itemRefs": [{"id": "<十进制>", "directStreamIds": ["feed/<id>"], "timestampUsec": "<微秒字符串>"}...], "continuation": "<c>"}`。三个字段均已回填（M4）：`directStreamIds` 为条目所属 feed 流，`timestampUsec` = `Date.UnixMicro()` 字符串；Fluent Reader 只用 `id`，Reeder 等客户端依赖后两者做增量同步。`continuation` 缺省时省略（到末尾）。
 - **`stream/items/contents` 的 `i` 参数**：同名多值（`i=<id>&i=<id>` 或重复表单键）；**超限校验在参数解析阶段按原始出现次数计数**，>500 直接 400（§3.0），先于任何 ID 查库。
 - **分组流分页一致性**：`label/<folder>` 展开为多 feed 时，**单条 SQL `IN (feed_ids)` 按 (date, id) 全局归并排序**后套游标，禁止 per-feed 分次查询后内存拼装（会破坏双键游标的全序）。
 - **存储接口签名草图（实现时微调，M2 单测目标以此聚焦）**：

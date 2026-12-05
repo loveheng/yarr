@@ -407,9 +407,19 @@ func (s *Server) greaderUnreadCount(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	counts = append(counts, unreadCount{ID: "user/-/state/com.google/reading-list", Count: total})
+	// Reeder uses this microsecond timestamp string for incremental sync;
+	// "0" when there are no unread items.
+	newest := "0"
+	if total > 0 {
+		unread := model.UNREAD
+		if newestItems, _, err := s.db(r).ListItemsCursor(model.ItemFilter{Status: &unread}, 1, ""); err == nil && len(newestItems) > 0 {
+			newest = strconv.FormatInt(newestItems[0].Date.UnixMicro(), 10)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"max":          1000,
-		"unreadcounts": counts,
+		"max":                     1000,
+		"unreadcounts":            counts,
+		"newestItemTimestampUsec": newest,
 	})
 }
 
@@ -430,7 +440,13 @@ func (s *Server) greaderStreamParams(r *http.Request) (model.ItemFilter, int, er
 		if !ok {
 			return filter, 0, fmt.Errorf("bad ot")
 		}
-		filter.AfterDate = &date
+		// `ot` is an exclusive lower bound in practice: Fluent Reader echoes
+		// the crawlTimeMsec of the previous page's first item back as `ot`,
+		// then breaks its loop when it sees that same item (lastId). An
+		// inclusive bound would re-return it and discard the whole page.
+		// GReader timestamps are second-precision, so +1s == Date > ot.
+		exclusive := date.Add(time.Second)
+		filter.AfterDate = &exclusive
 	}
 	if nt := r.FormValue("nt"); nt != "" {
 		date, ok := greaderParseSeconds(nt)
@@ -460,10 +476,17 @@ func (s *Server) greaderStreamItemsIDs(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "Error=BadParameter\n")
 		return
 	}
-	refs := make([]map[string]string, 0, len(items))
+	type itemRef struct {
+		ID              string   `json:"id"`
+		DirectStreamIDs []string `json:"directStreamIds"`
+		TimestampUsec   string   `json:"timestampUsec"`
+	}
+	refs := make([]itemRef, 0, len(items))
 	for _, item := range items {
-		refs = append(refs, map[string]string{
-			"id": fmt.Sprintf("%d", item.Id),
+		refs = append(refs, itemRef{
+			ID:              fmt.Sprintf("%d", item.Id),
+			DirectStreamIDs: []string{fmt.Sprintf("feed/%d", item.FeedId)},
+			TimestampUsec:   strconv.FormatInt(item.Date.UnixMicro(), 10),
 		})
 	}
 	resp := map[string]any{"itemRefs": refs}
