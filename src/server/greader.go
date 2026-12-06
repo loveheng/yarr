@@ -87,6 +87,9 @@ func (s *Server) greaderAuthenticated(r *http.Request) bool {
 }
 
 func (s *Server) handleGReader(w http.ResponseWriter, r *http.Request) {
+	// one line per request: makes silent client-side failures observable
+	// (empty results with no errors are otherwise undiagnosable)
+	log.Printf("greader %s %s %s", r.Method, r.URL.Path, r.Header.Get("Authorization") != "")
 	r.Body = http.MaxBytesReader(w, r.Body, greaderMaxBodySize)
 	if r.Method == http.MethodPost {
 		r.ParseForm()
