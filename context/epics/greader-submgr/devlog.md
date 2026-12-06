@@ -19,3 +19,5 @@ last-merge: none
 - [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./src/server 全部 ok；线上实测 reading-list n=1000 14MB/4.1s、feed/17 n=20 1.1s/100KB 均正常，判定响应体过大为客户端侧失败点
 - [2026-12-06] [变更]: main.go 新增 -username/-password 参数（env: YARR_USERNAME/YARR_PASSWORD），鉴权解析优先级 auth-file > auth > username+password，二者缺一启动报错；YARR_AUTH 保留不变
 - [2026-12-06] [验证]: go build ./... 通过；本地冒烟 YARR_USERNAME/YARR_PASSWORD 启动后 ClientLogin 200、错密码 403
+- [2026-12-06] [变更]: greader 入口加每请求访问日志（method+path+是否带Auth头），用于定位 FRL 静默空结果（订阅列表/未读全空且无任何报错）
+- [2026-12-06] [验证]: go build ./... 通过
