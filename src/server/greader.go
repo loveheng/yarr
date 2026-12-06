@@ -89,7 +89,7 @@ func (s *Server) greaderAuthenticated(r *http.Request) bool {
 func (s *Server) handleGReader(w http.ResponseWriter, r *http.Request) {
 	// one line per request: makes silent client-side failures observable
 	// (empty results with no errors are otherwise undiagnosable)
-	log.Printf("greader %s %s %s", r.Method, r.URL.Path, r.Header.Get("Authorization") != "")
+	log.Printf("greader %s %s %t", r.Method, r.URL.Path, r.Header.Get("Authorization") != "")
 	r.Body = http.MaxBytesReader(w, r.Body, greaderMaxBodySize)
 	if r.Method == http.MethodPost {
 		r.ParseForm()
@@ -381,10 +381,11 @@ const (
 	// `stream/items/ids` and `stream/contents`: default 20, hard cap 1000.
 	// Fluent Reader hardcodes n=1000 and only follows `continuation` when a
 	// full page came back, so a 500 cap would silently truncate its sync.
-	// full-content items are ~14KB each; a 1000-item page answers 14MB,
-	// which mobile GReader clients fail to download/parse. The protocol's
-	// continuation covers the rest, so cap pages well below that.
-	greaderMaxStreamLimit = 100
+	// must stay >= 1000: Fluent Reader Lite's sync only follows a page when
+	// it is exactly 1000 items ("fetched.length >= 1000"), so a smaller cap
+	// silently truncates its unread/starred id sets. Full-content responses
+	// stay bounded by each client's own fetchLimit + ot-based sync.
+	greaderMaxStreamLimit = 1000
 	// `stream/items/contents` max `i` count (docs/design/greader-api.md §4).
 	greaderMaxLimit = 500
 )

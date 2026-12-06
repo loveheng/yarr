@@ -743,7 +743,7 @@ func TestGreaderStreamContentsOTExclusive(t *testing.T) {
 }
 
 func TestGreaderParseLimit(t *testing.T) {
-	for raw, want := range map[string]int{"": 20, "0": 20, "nope": 20, "37": 37, "5000": 100} {
+	for raw, want := range map[string]int{"": 20, "0": 20, "nope": 20, "37": 37, "5000": 1000} {
 		if got := greaderParseLimit(raw); got != want {
 			t.Errorf("greaderParseLimit(%q) = %d, want %d", raw, got, want)
 		}

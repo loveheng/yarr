@@ -21,3 +21,5 @@ last-merge: none
 - [2026-12-06] [验证]: go build ./... 通过；本地冒烟 YARR_USERNAME/YARR_PASSWORD 启动后 ClientLogin 200、错密码 403
 - [2026-12-06] [变更]: greader 入口加每请求访问日志（method+path+是否带Auth头），用于定位 FRL 静默空结果（订阅列表/未读全空且无任何报错）
 - [2026-12-06] [验证]: go build ./... 通过
+- [2026-12-06] [变更]: 撤销 n 封顶 100（回退到 1000）：FRL Lite syncItems 的 _fetchAll 只在页满 1000 条时跟随 continuation（fetched.length >= 1000），封顶 100 会静默截断其未读/星标 id 集合，导致 app 端未读清零；已对照 FRL 源码 lib/models/services/greader.dart 确认。同时修正访问日志 %s→%t 的 vet 错误
+- [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./src/server 全部 ok；TestGreaderParseLimit 断言回退为 5000→1000
