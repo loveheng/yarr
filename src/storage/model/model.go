@@ -172,6 +172,7 @@ type Settings struct {
 	ThemeSize       float64 `json:"theme_size"`
 	RefreshRate     int64   `json:"refresh_rate"`
 	Language        string  `json:"language"`
+	Layout          string  `json:"layout"`
 }
 
 type UpdateSettingsParams struct {
@@ -185,6 +186,7 @@ type UpdateSettingsParams struct {
 	ThemeSize       *float64 `json:"theme_size"`
 	RefreshRate     *int64   `json:"refresh_rate"`
 	Language        *string  `json:"language"`
+	Layout          *string  `json:"layout"`
 }
 
 func (s Settings) Map() map[string]any {
@@ -199,6 +201,7 @@ func (s Settings) Map() map[string]any {
 		"theme_size":        s.ThemeSize,
 		"refresh_rate":      s.RefreshRate,
 		"language":          s.Language,
+		"layout":            s.Layout,
 	}
 }
 
@@ -214,6 +217,7 @@ func SettingsDefault() Settings {
 		ThemeSize:       1,
 		RefreshRate:     0,
 		Language:        "en",
+		Layout:          "3column",
 	}
 }
 

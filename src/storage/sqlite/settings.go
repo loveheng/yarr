@@ -46,6 +46,8 @@ func (s *SQLiteStorage) GetSettings() model.Settings {
 			json.Unmarshal(val, &result.RefreshRate)
 		case "language":
 			json.Unmarshal(val, &result.Language)
+		case "layout":
+			json.Unmarshal(val, &result.Layout)
 		}
 	}
 	return result
@@ -103,6 +105,9 @@ func (s *SQLiteStorage) UpdateSettings(params model.UpdateSettingsParams) bool {
 	}
 	if params.Language != nil {
 		errs = append(errs, update("language", *params.Language))
+	}
+	if params.Layout != nil {
+		errs = append(errs, update("layout", *params.Layout))
 	}
 
 	for _, err := range errs {
