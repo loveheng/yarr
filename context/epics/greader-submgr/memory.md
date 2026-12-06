@@ -11,4 +11,4 @@ last-merge: none
 - [挂载] docs/design/greader-submgr.md
 
 ## 断点
-- [断点] 下一步：edc2133 已部署上线（双斜杠修复验证生效：/greader//... 带token返回200，全链路200）；FRL 端点保持尾斜杠写法可直接使用，观察 unread 同步是否恢复
+- [断点] 下一步：unread 问题闭环（edc2133 双斜杠修复 + c0f2a1b itemRefs 十进制 + FRL fetchLimit 调大，用户已确认恢复）；当前无未竟事项

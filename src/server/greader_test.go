@@ -1104,3 +1104,110 @@ func TestGreaderStreamItemsIDsDecimalForSync(t *testing.T) {
 	}
 	_ = db
 }
+
+func greaderRenameTag(t *testing.T, server *Server, auth, oldLabel, newLabel string) *httptest.ResponseRecorder {
+	form := url.Values{"s": {oldLabel}, "dest": {newLabel}}
+	request := httptest.NewRequest("POST", "/greader/reader/api/0/rename-tag", strings.NewReader(form.Encode()))
+	request.Header.Set("Authorization", "GoogleLogin auth="+auth)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, request)
+	return recorder
+}
+
+func TestGreaderRenameTag(t *testing.T) {
+	server, db := greaderTestServer(t)
+	folder := db.CreateFolder("old")
+	auth := greaderLogin(t, server)
+
+	recorder := greaderRenameTag(t, server, auth, "user/-/label/old", "user/-/label/new")
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "OK") {
+		t.Fatalf("rename-tag got %d %q", recorder.Code, recorder.Body.String())
+	}
+	titles := []string{}
+	for _, f := range db.ListFolders() {
+		titles = append(titles, f.Title)
+	}
+	if len(titles) != 1 || titles[0] != "new" {
+		t.Errorf("folders = %q, want [new]", titles)
+	}
+	_ = folder
+}
+
+func TestGreaderDisableTag(t *testing.T) {
+	server, db := greaderTestServer(t)
+	folder := db.CreateFolder("gone")
+	feed := db.CreateFeed(model.CreateFeedParams{Title: "x", FeedLink: "http://e.com/f.xml", FolderID: &folder.Id})
+	auth := greaderLogin(t, server)
+
+	form := url.Values{"s": {"user/-/label/gone"}}
+	request := httptest.NewRequest("POST", "/greader/reader/api/0/disable-tag", strings.NewReader(form.Encode()))
+	request.Header.Set("Authorization", "GoogleLogin auth="+auth)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "OK") {
+		t.Fatalf("disable-tag got %d %q", recorder.Code, recorder.Body.String())
+	}
+	if len(db.ListFolders()) != 0 {
+		t.Error("folder not deleted")
+	}
+	if kept := db.GetFeed(feed.Id); kept == nil || kept.FolderId != nil {
+		t.Error("feed should survive with no folder after disable-tag")
+	}
+	// unknown label: lenient OK
+	recorder = httptest.NewRecorder()
+	request = httptest.NewRequest("POST", "/greader/reader/api/0/disable-tag", strings.NewReader("s=user/-/label/unknown"))
+	request.Header.Set("Authorization", "GoogleLogin auth="+auth)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Errorf("unknown label got %d, want 200", recorder.Code)
+	}
+}
+
+func TestGreaderStreamFilterExtendedStreams(t *testing.T) {
+	folders := []model.Folder{{Id: 7, Title: "news"}}
+	cases := map[string]func(t *testing.T, f model.ItemFilter, err error){
+		"user/-/state/com.google/kept-unread": func(t *testing.T, f model.ItemFilter, err error) {
+			if err != nil || f.Status == nil || *f.Status != model.UNREAD {
+				t.Errorf("kept-unread filter = %+v err %v", f, err)
+			}
+		},
+		"user/42/state/com.google/kept-unread": func(t *testing.T, f model.ItemFilter, err error) {
+			if err != nil || f.Status == nil || *f.Status != model.UNREAD {
+				t.Errorf("kept-unread (uid prefix) filter = %+v err %v", f, err)
+			}
+		},
+		"user/42/label/news": func(t *testing.T, f model.ItemFilter, err error) {
+			if err != nil || f.FolderID == nil || *f.FolderID != 7 {
+				t.Errorf("label (uid prefix) filter = %+v err %v", f, err)
+			}
+		},
+		"user/-/state/com.google/broadcast": func(t *testing.T, f model.ItemFilter, err error) {
+			if err != nil || f.FeedID == nil || *f.FeedID != -1 {
+				t.Errorf("broadcast filter = %+v err %v", f, err)
+			}
+		},
+		"user/-/state/com.google/like": func(t *testing.T, f model.ItemFilter, err error) {
+			if err != nil || f.FeedID == nil || *f.FeedID != -1 {
+				t.Errorf("like filter = %+v err %v", f, err)
+			}
+		},
+		"user/-/state/com.google/broadcast-friends": func(t *testing.T, f model.ItemFilter, err error) {
+			if err != nil || f.FeedID == nil || *f.FeedID != -1 {
+				t.Errorf("broadcast-friends filter = %+v err %v", f, err)
+			}
+		},
+		"user/-/state/com.google/bogus": func(t *testing.T, f model.ItemFilter, err error) {
+			if err == nil {
+				t.Error("bogus stream accepted; want error")
+			}
+		},
+	}
+	for stream, check := range cases {
+		f, err := greaderStreamFilter(stream, folders)
+		check(t, f, err)
+	}
+}

@@ -119,12 +119,19 @@ func (s *Server) handleGReader(w http.ResponseWriter, r *http.Request) {
 		s.greaderEditTag(w, r)
 	case "/greader/reader/api/0/mark-all-as-read":
 		s.greaderMarkAllRead(w, r)
+	case "/greader/reader/api/0/rename-tag":
+		s.greaderRenameTag(w, r)
+	case "/greader/reader/api/0/disable-tag":
+		s.greaderDisableTag(w, r)
 	case "/greader/reader/api/0/subscription/edit":
 		s.greaderSubscriptionEdit(w, r)
 	case "/greader/reader/api/0/subscription/quickadd":
 		s.greaderSubscriptionQuickAdd(w, r)
 	default:
-		http.NotFound(w, r)
+		// Miniflux-style fallback: a hint instead of a bare 404 makes
+		// client-side misconfiguration diagnosable
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, "Error=UnknownEndpoint\n")
 	}
 }
 
@@ -224,6 +231,65 @@ func (s *Server) greaderMarkAllRead(w http.ResponseWriter, r *http.Request) {
 	}
 	s.db(r).MarkItemsRead(filter)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// greaderLabelTitle extracts the folder title from a user label stream
+// ("user/-/label/<title>" or "user/<id>/label/<title>"); ok=false when the
+// stream is not a label.
+func greaderLabelTitle(stream string) (string, bool) {
+	if !strings.HasPrefix(stream, "user/") {
+		return "", false
+	}
+	idx := strings.Index(stream, "/label/")
+	if idx < 0 {
+		return "", false
+	}
+	title := stream[idx+len("/label/"):]
+	return title, title != ""
+}
+
+func (s *Server) greaderRenameTag(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !s.greaderAuthenticated(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	oldTitle, ok := greaderLabelTitle(r.FormValue("s"))
+	newTitle, ok2 := greaderLabelTitle(r.FormValue("dest"))
+	if !ok || !ok2 || newTitle == "" {
+		fmt.Fprintf(w, "Error=BadParameter\n")
+		return
+	}
+	db := s.db(r)
+	for _, folder := range db.ListFolders() {
+		if folder.Title == oldTitle {
+			db.UpdateFolder(folder.Id, model.UpdateFolderParams{Title: &newTitle})
+			break
+		}
+	}
+	// unknown folder: lenient OK (idempotent, GReader dialect)
+	fmt.Fprint(w, "OK")
+}
+
+func (s *Server) greaderDisableTag(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !s.greaderAuthenticated(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	title, ok := greaderLabelTitle(r.FormValue("s"))
+	if !ok || title == "" {
+		fmt.Fprintf(w, "Error=BadParameter\n")
+		return
+	}
+	db := s.db(r)
+	for _, folder := range db.ListFolders() {
+		if folder.Title == title {
+			db.DeleteFolder(folder.Id)
+			break
+		}
+	}
+	// feeds are detached from the deleted folder (schema on-delete set null),
+	// matching disable-tag semantics: the label goes away, the feeds stay
+	fmt.Fprint(w, "OK")
 }
 
 func (s *Server) greaderClientLogin(w http.ResponseWriter, r *http.Request) {
@@ -342,12 +408,30 @@ func greaderStreamFilter(
 	stream string, folders []model.Folder,
 ) (model.ItemFilter, error) {
 	var filter model.ItemFilter
+	// some clients send "user/<uid>/..." with the real user id; yarr is
+	// single-user, so normalize it to the "user/-/..." form
+	if parts := strings.Split(stream, "/"); len(parts) > 2 && parts[0] == "user" && parts[1] != "-" {
+		parts[1] = "-"
+		stream = strings.Join(parts, "/")
+	}
 	switch {
 	case stream == "" || stream == "user/-/state/com.google/reading-list":
 		return filter, nil
 	case stream == "user/-/state/com.google/starred":
 		status := model.STARRED
 		filter.Status = &status
+		return filter, nil
+	case stream == "user/-/state/com.google/kept-unread":
+		unread := model.UNREAD
+		filter.Status = &unread
+		return filter, nil
+	case stream == "user/-/state/com.google/broadcast",
+		stream == "user/-/state/com.google/broadcast-friends",
+		stream == "user/-/state/com.google/like":
+		// yarr has no such content: an impossible feed id yields the
+		// correct (empty) result
+		noFeed := int64(-1)
+		filter.FeedID = &noFeed
 		return filter, nil
 	case strings.HasPrefix(stream, "feed/"):
 		id, ok := greaderParseItemID(strings.TrimPrefix(stream, "feed/"))
@@ -424,7 +508,7 @@ func (s *Server) greaderUnreadCount(w http.ResponseWriter, r *http.Request) {
 	newest := "0"
 	if total > 0 {
 		unread := model.UNREAD
-		if newestItems, _, err := s.db(r).ListItemsCursor(model.ItemFilter{Status: &unread}, 1, false, ""); err == nil && len(newestItems) > 0 {
+		if newestItems, _, err := s.db(r).ListItemsCursor(model.ItemFilter{Status: &unread}, 1, false, true, ""); err == nil && len(newestItems) > 0 {
 			newest = strconv.FormatInt(newestItems[0].Date.UnixMicro(), 10)
 		}
 	}
@@ -436,13 +520,16 @@ func (s *Server) greaderUnreadCount(w http.ResponseWriter, r *http.Request) {
 }
 
 // greaderStreamParams translates the shared GReader stream arguments
-// (s/xt/ot/nt/n) into a storage filter. Both stream endpoints use it so their
+// (s/xt/ot/nt/r/n) into a storage filter. Both stream endpoints use it so their
 // pagination semantics stay identical.
-func (s *Server) greaderStreamParams(r *http.Request) (model.ItemFilter, int, error) {
+func (s *Server) greaderStreamParams(r *http.Request) (model.ItemFilter, int, bool, error) {
 	filter, err := greaderStreamFilter(r.FormValue("s"), s.db(r).ListFolders())
 	if err != nil {
-		return filter, 0, err
+		return filter, 0, true, err
 	}
+	// r=o (oldest first) is the only documented non-default; anything else
+	// keeps the newest-first GReader default
+	newestFirst := r.FormValue("r") != "o"
 	if xt := r.FormValue("xt"); xt == "user/-/state/com.google/read" {
 		unread := model.UNREAD
 		filter.Status = &unread
@@ -465,7 +552,7 @@ func (s *Server) greaderStreamParams(r *http.Request) (model.ItemFilter, int, er
 			filter.Before = &date
 		}
 	}
-	return filter, greaderParseLimit(r.FormValue("n")), nil
+	return filter, greaderParseLimit(r.FormValue("n")), newestFirst, nil
 }
 
 func (s *Server) greaderStreamItemsIDs(w http.ResponseWriter, r *http.Request) {
@@ -473,14 +560,14 @@ func (s *Server) greaderStreamItemsIDs(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	filter, limit, err := s.greaderStreamParams(r)
+	filter, limit, newestFirst, err := s.greaderStreamParams(r)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		fmt.Fprintf(w, "Error=BadParameter\n")
 		return
 	}
 	db := s.db(r)
-	items, next, err := db.ListItemsCursor(filter, limit, false, r.FormValue("c"))
+	items, next, err := db.ListItemsCursor(filter, limit, false, newestFirst, r.FormValue("c"))
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		fmt.Fprintf(w, "Error=BadParameter\n")
@@ -590,14 +677,14 @@ func (s *Server) greaderStreamContents(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	filter, limit, err := s.greaderStreamParams(r)
+	filter, limit, newestFirst, err := s.greaderStreamParams(r)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		fmt.Fprintf(w, "Error=BadParameter\n")
 		return
 	}
 	db := s.db(r)
-	items, next, err := db.ListItemsCursor(filter, limit, true, r.FormValue("c"))
+	items, next, err := db.ListItemsCursor(filter, limit, true, newestFirst, r.FormValue("c"))
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		fmt.Fprintf(w, "Error=BadParameter\n")

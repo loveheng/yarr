@@ -270,6 +270,7 @@ func (s *SQLiteStorage) ListItemsCursor(
 	filter model.ItemFilter,
 	limit int,
 	withContent bool,
+	newestFirst bool,
 	cursor string,
 ) ([]model.Item, string, error) {
 	predicate, args := listQueryPredicate(filter, true)
@@ -278,7 +279,11 @@ func (s *SQLiteStorage) ListItemsCursor(
 		if err != nil {
 			return nil, "", err
 		}
-		predicate += " and (i.date, i.id) < (select date, id from items where id = :c_id)"
+		op := "<"
+		if !newestFirst {
+			op = ">"
+		}
+		predicate += fmt.Sprintf(" and (i.date, i.id) %s (select date, id from items where id = :c_id)", op)
 		args = append(args, sql.Named("c_id", id))
 	}
 
@@ -288,13 +293,17 @@ func (s *SQLiteStorage) ListItemsCursor(
 	} else {
 		selectCols += ", '' as content"
 	}
+	order := "date desc, id desc"
+	if !newestFirst {
+		order = "date asc, id asc"
+	}
 	query := fmt.Sprintf(`
   select %s
   from items i
   where %s
-  order by date desc, id desc
+  order by %s
   limit %d
-  `, selectCols, predicate, limit+1)
+  `, selectCols, predicate, order, limit+1)
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, "", err

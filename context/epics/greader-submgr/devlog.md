@@ -27,3 +27,5 @@ last-merge: none
 - [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok（14 包）
 - [2026-12-06] [变更]: unread 静默清零根因实锤：itemRefs id 为 16 位 hex，而 FRL Lite syncItems 直接与本地十进制 id 对照（_fetchAll 不做 _compactId），不匹配即全部标为已读；itemRefs 改为十进制 id（与 Miniflux/FreshRSS 一致），stream/contents 保持长格式；新增回归单测 TestGreaderStreamItemsIDsDecimalForSync
 - [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok
+- [2026-12-07] [变更]: 对齐 Miniflux GReader 方言补齐三批：1) rename-tag/disable-tag 端点（分组重命名/删除，feeds 解除关联不删除）；2) kept-unread 流映射为未读、broadcast/broadcast-friends/like 流以不存在 feed id 返回空结果、user/<uid>/ 前缀归一化为 user/-/；3) ListItemsCursor 新增 newestFirst 参数（sqlite+postgres+接口），greader r=o 升序分页支持（continuation 方向联动翻转）；未知 /reader/api/0/ 路径返回 Error=UnknownEndpoint 兜底
+- [2026-12-07] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok；新增回归单测 TestGreaderStreamFilterExtendedStreams、TestGreaderStreamItemsIDsAscendingOrder、TestGreaderUnknownEndpointFallback、TestGreaderToleratesDoubleSlashPath
