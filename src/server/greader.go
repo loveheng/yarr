@@ -378,7 +378,10 @@ const (
 	// `stream/items/ids` and `stream/contents`: default 20, hard cap 1000.
 	// Fluent Reader hardcodes n=1000 and only follows `continuation` when a
 	// full page came back, so a 500 cap would silently truncate its sync.
-	greaderMaxStreamLimit = 1000
+	// full-content items are ~14KB each; a 1000-item page answers 14MB,
+	// which mobile GReader clients fail to download/parse. The protocol's
+	// continuation covers the rest, so cap pages well below that.
+	greaderMaxStreamLimit = 100
 	// `stream/items/contents` max `i` count (docs/design/greader-api.md §4).
 	greaderMaxLimit = 500
 )
