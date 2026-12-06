@@ -149,3 +149,20 @@ func TestBuildReturnsIndependentClients(t *testing.T) {
 		t.Error("Build shared a Transport; want independent transports")
 	}
 }
+
+func TestSafeDialRefusesInternalAddresses(t *testing.T) {
+	// httptest servers listen on 127.0.0.1 — SafeDial must refuse the dial
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer server.Close()
+
+	_, err := NewBuilder().SafeDial().Build().Get(server.URL)
+	if err == nil {
+		t.Fatal("SafeDial client reached a loopback address; want refusal")
+	}
+	// without SafeDial the same target must stay reachable
+	resp, err := NewBuilder().Build().Get(server.URL)
+	if err != nil {
+		t.Fatalf("plain client failed: %v", err)
+	}
+	resp.Body.Close()
+}

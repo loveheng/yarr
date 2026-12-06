@@ -1,10 +1,12 @@
 package client
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
+	"syscall"
 	"time"
 )
 
@@ -32,6 +34,7 @@ type ClientBuilder struct {
 	transport  Transport
 	middleware []Middleware
 	timeout    Timeout
+	safeDial   bool
 }
 
 func DefaultTransport() Transport {
@@ -82,10 +85,36 @@ func (b *ClientBuilder) Middleware(middleware ...Middleware) *ClientBuilder {
 	return b
 }
 
+// SafeDial enables SSRF protection: after DNS resolution, each dial is
+// checked against private/loopback/link-local addresses, so hostname-based
+// bypasses (internal DNS names, DNS rebinding, non-literal IP forms) are
+// refused at connect time.
+func (b *ClientBuilder) SafeDial() *ClientBuilder {
+	b.safeDial = true
+	return b
+}
+
+func isInternalIP(ip net.IP) bool {
+	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
+}
+
 func (b *ClientBuilder) Build() *http.Client {
+	dialer := &net.Dialer{Timeout: b.timeout.Dial}
+	if b.safeDial {
+		dialer.Control = func(_, address string, _ syscall.RawConn) error {
+			ip, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			if parsed := net.ParseIP(ip); parsed != nil && isInternalIP(parsed) {
+				return fmt.Errorf("dial to internal address %s refused", ip)
+			}
+			return nil
+		}
+	}
 	transport := &http.Transport{
 		Proxy:               b.transport.Proxy,
-		DialContext:         (&net.Dialer{Timeout: b.timeout.Dial}).DialContext,
+		DialContext:         dialer.DialContext,
 		DisableKeepAlives:   b.transport.DisableKeepAlives,
 		ForceAttemptHTTP2:   b.transport.ForceAttemptHTTP2,
 		MaxIdleConns:        b.transport.MaxIdleConns,

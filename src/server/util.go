@@ -11,7 +11,7 @@ import (
 )
 
 func newCrawlClient() *http.Client {
-	httpClient := client.NewBuilder().Build()
+	httpClient := client.NewBuilder().SafeDial().Build()
 	httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
 			return fmt.Errorf("stopped after 10 redirects")

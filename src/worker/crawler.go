@@ -179,13 +179,14 @@ func listItems(c *http.Client, f model.Feed) ([]model.Item, error) {
 	defer res.Body.Close()
 
 	switch {
+	// 304 must be checked first: the range branch below rejects it
+	case res.StatusCode == http.StatusNotModified:
+		return nil, nil
 	case res.StatusCode < 200 || res.StatusCode > 399:
 		if res.StatusCode == 404 {
 			return nil, fmt.Errorf("feed not found")
 		}
 		return nil, fmt.Errorf("status code %d", res.StatusCode)
-	case res.StatusCode == http.StatusNotModified:
-		return nil, nil
 	}
 
 	feed, err := parser.ParseAndFix(http.MaxBytesReader(nil, res.Body, maxBodySize), f.FeedLink, getCharset(res))

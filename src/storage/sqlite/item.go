@@ -194,9 +194,9 @@ func (s *SQLiteStorage) ListItems(
 		order = "i.id desc"
 	}
 
-	selectCols := "i.id, i.guid, i.feed_id, i.title, i.link, i.date, i.status, i.media_links"
+	selectCols := "i.id, i.guid, i.feed_id, coalesce(i.title, ''), coalesce(i.link, ''), i.date, i.status, i.media_links"
 	if withContent {
-		selectCols += ", i.content"
+		selectCols += ", coalesce(i.content, '')"
 	} else {
 		selectCols += ", '' as content"
 	}
@@ -212,6 +212,7 @@ func (s *SQLiteStorage) ListItems(
 		log.Print(err)
 		return result
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var x model.Item
 		err = rows.Scan(
@@ -235,7 +236,7 @@ func (s *SQLiteStorage) GetItem(id int64) *model.Item {
 	i := &model.Item{}
 	err := s.db.QueryRow(`
 		select
-			i.id, i.guid, i.feed_id, i.title, i.link, i.content,
+			i.id, i.guid, i.feed_id, coalesce(i.title, ''), coalesce(i.link, ''), coalesce(i.content, ''),
 			i.date, i.status, i.media_links
 		from items i
 		where i.id = :id
@@ -281,9 +282,9 @@ func (s *SQLiteStorage) ListItemsCursor(
 		args = append(args, sql.Named("c_id", id))
 	}
 
-	selectCols := "i.id, i.guid, i.feed_id, i.title, i.link, i.date, i.status, i.media_links"
+	selectCols := "i.id, i.guid, i.feed_id, coalesce(i.title, ''), coalesce(i.link, ''), i.date, i.status, i.media_links"
 	if withContent {
-		selectCols += ", i.content"
+		selectCols += ", coalesce(i.content, '')"
 	} else {
 		selectCols += ", '' as content"
 	}
@@ -298,6 +299,7 @@ func (s *SQLiteStorage) ListItemsCursor(
 	if err != nil {
 		return nil, "", err
 	}
+	defer rows.Close()
 	items := make([]model.Item, 0)
 	for rows.Next() {
 		var x model.Item
@@ -359,10 +361,17 @@ func (s *SQLiteStorage) FeedStats() []model.FeedStat {
 		log.Print(err)
 		return result
 	}
+	defer rows.Close()
 	for rows.Next() {
 		stat := model.FeedStat{}
-		rows.Scan(&stat.FeedId, &stat.UnreadCount, &stat.StarredCount)
+		if err := rows.Scan(&stat.FeedId, &stat.UnreadCount, &stat.StarredCount); err != nil {
+			log.Print(err)
+			return result
+		}
 		result = append(result, stat)
+	}
+	if err := rows.Err(); err != nil {
+		log.Print(err)
 	}
 	return result
 }

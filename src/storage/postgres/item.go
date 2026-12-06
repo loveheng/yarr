@@ -193,9 +193,9 @@ func (s *PostgresStorage) ListItems(
 		order = "i.id desc"
 	}
 
-	selectCols := "i.id, i.guid, i.feed_id, i.title, i.link, i.date, i.status, i.media_links"
+	selectCols := "i.id, i.guid, i.feed_id, coalesce(i.title, ''), coalesce(i.link, ''), i.date, i.status, i.media_links"
 	if withContent {
-		selectCols += ", i.content"
+		selectCols += ", coalesce(i.content, '')"
 	} else {
 		selectCols += ", '' as content"
 	}
@@ -233,7 +233,7 @@ func (s *PostgresStorage) GetItem(id int64) *model.Item {
 	i := &model.Item{}
 	err := s.db.QueryRow(`
 		select
-			i.id, i.guid, i.feed_id, i.title, i.link, i.content,
+			i.id, i.guid, i.feed_id, coalesce(i.title, ''), coalesce(i.link, ''), coalesce(i.content, ''),
 			i.date, i.status, i.media_links
 		from items i
 		where i.id = $1
@@ -277,9 +277,9 @@ func (s *PostgresStorage) ListItemsCursor(
 		args = append(args, id)
 	}
 
-	selectCols := "i.id, i.guid, i.feed_id, i.title, i.link, i.date, i.status, i.media_links"
+	selectCols := "i.id, i.guid, i.feed_id, coalesce(i.title, ''), coalesce(i.link, ''), i.date, i.status, i.media_links"
 	if withContent {
-		selectCols += ", i.content"
+		selectCols += ", coalesce(i.content, '')"
 	} else {
 		selectCols += ", '' as content"
 	}
@@ -360,8 +360,14 @@ func (s *PostgresStorage) FeedStats() []model.FeedStat {
 
 	for rows.Next() {
 		stat := model.FeedStat{}
-		rows.Scan(&stat.FeedId, &stat.UnreadCount, &stat.StarredCount)
+		if err := rows.Scan(&stat.FeedId, &stat.UnreadCount, &stat.StarredCount); err != nil {
+			log.Print(err)
+			return result
+		}
 		result = append(result, stat)
+	}
+	if err := rows.Err(); err != nil {
+		log.Print(err)
 	}
 	return result
 }

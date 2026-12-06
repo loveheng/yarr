@@ -199,6 +199,7 @@ func main() {
 	httpTimeout.Request = timeoutDuration
 	httpTimeout.ResponseHeader = 0
 	httpClient := client.NewBuilder().
+		SafeDial().
 		Timeout(httpTimeout).
 		Middleware(
 			client.UserAgent("Yarr/"+Version),

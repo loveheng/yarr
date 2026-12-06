@@ -216,6 +216,10 @@ func (s *Server) handleFeedList(w http.ResponseWriter, r *http.Request) {
 		}
 
 		feedLink := FeedLink{URL: form.Url, Title: form.Title}
+		if s.Ingestor == nil {
+			writeJSON(w, http.StatusNotImplemented, nil)
+			return
+		}
 		result, err := s.Ingestor.AddFeed(r.Context(), s.db(r), feedLink)
 		switch {
 		case err != nil:
@@ -428,10 +432,15 @@ func (s *Server) handleOPMLImport(w http.ResponseWriter, r *http.Request) {
 		file, _, err := r.FormFile("opml")
 		if err != nil {
 			log.Printf("Failed to open OPML: %s", err)
-			w.WriteHeader(http.StatusInternalServerError)
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		defer file.Close()
 
+		if s.Ingestor == nil {
+			w.WriteHeader(http.StatusNotImplemented)
+			return
+		}
 		if err := s.Ingestor.AddOPML(r.Context(), s.db(r), file); err != nil {
 			log.Printf("Failed to ingest OPML: %s", err)
 			// TODO: separate error

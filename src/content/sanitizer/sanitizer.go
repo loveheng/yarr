@@ -183,7 +183,7 @@ func extraAttributes(tagName string) ([]string, []html.Attribute) {
 		return []string{"controls"}, []html.Attribute{{Key: "controls"}}
 	case "iframe":
 		return []string{"sandbox", "loading"}, []html.Attribute{
-			{Key: "sandbox", Val: "allow-scripts allow-same-origin allow-popups"},
+			{Key: "sandbox", Val: "allow-scripts allow-popups"},
 			{Key: "loading", Val: "lazy"},
 		}
 	case "img":

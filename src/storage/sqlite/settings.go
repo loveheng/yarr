@@ -20,7 +20,10 @@ func (s *SQLiteStorage) GetSettings() model.Settings {
 	for rows.Next() {
 		var key string
 		var val []byte
-		rows.Scan(&key, &val)
+		if err := rows.Scan(&key, &val); err != nil {
+			log.Print(err)
+			return result
+		}
 
 		switch key {
 		case "filter":

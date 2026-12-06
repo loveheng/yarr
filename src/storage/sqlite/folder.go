@@ -63,6 +63,7 @@ func (s *SQLiteStorage) ListFolders() []model.Folder {
 		log.Print(err)
 		return result
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var f model.Folder
 		err = rows.Scan(&f.Id, &f.Title, &f.IsExpanded)

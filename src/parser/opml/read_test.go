@@ -130,3 +130,16 @@ func TestParseWithEncoding(t *testing.T) {
 		t.Fatal("invalid opml")
 	}
 }
+
+func TestParseRejectsDeepNesting(t *testing.T) {
+	deep := func(levels int) string {
+		return strings.Repeat("<outline>", levels) + strings.Repeat("</outline>", levels)
+	}
+	if _, err := Parse(strings.NewReader("<opml><body>" + deep(1000) + "</body></opml>")); err == nil {
+		t.Fatal("deeply nested outline accepted; want depth error")
+	}
+	// nesting within the limit still parses
+	if _, err := Parse(strings.NewReader("<opml><body>" + deep(10) + "</body></opml>")); err != nil {
+		t.Fatalf("shallow nesting rejected: %v", err)
+	}
+}

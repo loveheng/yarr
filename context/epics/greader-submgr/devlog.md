@@ -13,3 +13,5 @@ last-merge: none
 - [2026-12-06] [变更]: 修复 ListFeeds/GetFeed NULL description/link Scan error 静默丢行：sqlite+postgres select 改 coalesce；新增回归单测 TestListFeedsToleratesNullColumns
 - [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok；本地端到端重放 NULL description 订阅后 subscription/list 正常返回该订阅
 - [2026-12-06] [取证]: 线上全链路实测（admin 凭据，2026-12-06）：subscription/list、unread-count、s=feed/N 的 items/ids 与 contents、xt=read 过滤、continuation 翻页、长格式 id 回读全部 200 且数据正确（feed/19 计 167 未读，单请求约 1s）——服务端单订阅源未读流无缺陷；app 端『单个订阅源 unread 加载不出来』初步判定为客户端缓存（feed id 过期：CreateFeed 按 feed_link upsert 会改 id）或 app 侧问题，待用户确认 app 名称与具体表现
+- [2026-12-06] [变更]: 存量缺陷修复一批：SSRF 统一拦截（client SafeDial Dialer Control 层按解析后 IP 拒绝内网，接 main.go/newCrawlClient）、iframe sandbox 去 allow-same-origin、OPML 嵌套限深 64 层、sqlite � defer rows.Close、items title/link/content coalesce（sqlite+postgres）、FeedStats/GetSettings Scan 错误检查、Ingestor 判空、OPML 文件句柄关闭+400、crawler 304 死代码
+- [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok；新增回归单测 TestSafeDialRefusesInternalAddresses、TestParseRejectsDeepNesting；sanitizer golden 更新为无 allow-same-origin
