@@ -1,0 +1,15 @@
+---
+dev-loop: devlog
+format: v1
+epic: greader-submgr
+total-merged: 0
+last-merge: none
+---
+
+（开发过程日志按行追加：[变更]/[验证]/[note]/[SSOT 修正]；≥5 条自动归并进 memory.md——dev-loop §2）
+- [2026-12-06] [变更]: subscription/edit + quickadd 两端点落地：greader.go 新增 greaderSubscriptionEdit/greaderSubscriptionQuickAdd/greaderSubscribeURL/greaderFeedLabel，路由两行；设计文档 docs/design/greader-submgr.md + README 索引
+- [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok（含 greader 新增 7 用例）；postgres docker 用例按惯例 -short 跳过
+- [2026-12-06] [环境坑]: 测试必须带 build tags 'sqlite_foreign_keys sqlite_json sqlite_fts5'（coding-standards R1），否则 sqlite fts5 迁移失败致 :memory: 库为 nil、测试 panic——本次两度误跑无 tags 版本
+- [2026-12-06] [变更]: 修复 ListFeeds/GetFeed NULL description/link Scan error 静默丢行：sqlite+postgres select 改 coalesce；新增回归单测 TestListFeedsToleratesNullColumns
+- [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok；本地端到端重放 NULL description 订阅后 subscription/list 正常返回该订阅
+- [2026-12-06] [取证]: 线上全链路实测（admin 凭据，2026-12-06）：subscription/list、unread-count、s=feed/N 的 items/ids 与 contents、xt=read 过滤、continuation 翻页、长格式 id 回读全部 200 且数据正确（feed/19 计 167 未读，单请求约 1s）——服务端单订阅源未读流无缺陷；app 端『单个订阅源 unread 加载不出来』初步判定为客户端缓存（feed id 过期：CreateFeed 按 feed_link upsert 会改 id）或 app 侧问题，待用户确认 app 名称与具体表现

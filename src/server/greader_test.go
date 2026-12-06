@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -839,5 +841,221 @@ func TestGreaderFluentReaderFlow(t *testing.T) {
 	}
 	if got := db.GetItem(id).Status; got != model.READ {
 		t.Errorf("markRead status = %v, want read", got)
+	}
+}
+
+// greaderSubIngestor is a scriptable FeedIngestor: the first AddFeed call
+// returns Choices (if set), later calls return the feed — enough to replay
+// the discovery-negotiation path deterministically.
+type greaderSubIngestor struct {
+	feed    *model.Feed
+	choices []FeedLink
+	calls   int
+}
+
+func (f *greaderSubIngestor) AddFeed(ctx context.Context, store storage.Storage, link FeedLink) (AddFeedResult, error) {
+	f.calls++
+	if f.calls == 1 && len(f.choices) > 0 {
+		return AddFeedResult{Choices: f.choices}, nil
+	}
+	feed := store.CreateFeed(model.CreateFeedParams{
+		Title:    f.feed.Title,
+		Link:     f.feed.Link,
+		FeedLink: f.feed.FeedLink,
+	})
+	if feed == nil {
+		return AddFeedResult{}, fmt.Errorf("create feed failed")
+	}
+	return AddFeedResult{Feed: feed}, nil
+}
+
+func (f *greaderSubIngestor) AddOPML(ctx context.Context, store storage.Storage, file io.Reader) error {
+	return nil
+}
+
+func greaderSubServer(t *testing.T, ingestor FeedIngestor) (*Server, storage.Storage) {
+	t.Helper()
+	server, db := greaderTestServer(t)
+	server.Ingestor = ingestor
+	return server, db
+}
+
+func TestGreaderSubscriptionEditSubscribeAndLabel(t *testing.T) {
+	feed := &model.Feed{Id: 1, Title: "Example", FeedLink: "http://example.com/feed.xml"}
+	ingestor := &greaderSubIngestor{feed: feed}
+	server, db := greaderSubServer(t, ingestor)
+	auth := greaderLogin(t, server)
+
+	form := url.Values{
+		"ac": {"subscribe"},
+		"s":  {"http://example.com/feed.xml"},
+		"a":  {"user/-/label/News"},
+	}
+	rec := greaderPost(t, server, auth, "/greader/reader/api/0/subscription/edit", form)
+	if rec.Code != http.StatusOK || rec.Body.String() != "OK" {
+		t.Fatalf("subscribe got %d %q", rec.Code, rec.Body.String())
+	}
+	if ingestor.calls != 1 {
+		t.Fatalf("AddFeed calls = %d, want 1", ingestor.calls)
+	}
+	folders := db.ListFolders()
+	if len(folders) != 1 || folders[0].Title != "News" {
+		t.Fatalf("folders = %+v, want one label News", folders)
+	}
+	feeds := db.ListFeeds()
+	if len(feeds) != 1 {
+		t.Fatalf("feeds = %+v, want one", feeds)
+	}
+	if feeds[0].FeedLink != "http://example.com/feed.xml" {
+		t.Errorf("feed_link = %q", feeds[0].FeedLink)
+	}
+	if feeds[0].FolderId == nil || *feeds[0].FolderId != folders[0].Id {
+		t.Errorf("feed folder = %v, want label News (id %d)", feeds[0].FolderId, folders[0].Id)
+	}
+}
+
+func TestGreaderSubscriptionEditIdempotentSubscribe(t *testing.T) {
+	feed := &model.Feed{Id: 1, Title: "Example", FeedLink: "http://example.com/feed.xml"}
+	server, _ := greaderSubServer(t, &greaderSubIngestor{feed: feed})
+	auth := greaderLogin(t, server)
+	form := url.Values{"ac": {"subscribe"}, "s": {"feed/http://example.com/feed.xml"}}
+	for i := 0; i < 2; i++ {
+		rec := greaderPost(t, server, auth, "/greader/reader/api/0/subscription/edit", form)
+		if rec.Code != http.StatusOK || rec.Body.String() != "OK" {
+			t.Fatalf("subscribe #%d got %d %q", i+1, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestGreaderSubscriptionEditUnsubscribe(t *testing.T) {
+	server, db := greaderSubServer(t, &greaderSubIngestor{})
+	auth := greaderLogin(t, server)
+	feed := db.CreateFeed(model.CreateFeedParams{Title: "x", FeedLink: "http://example.com/feed.xml"})
+
+	rec := greaderPost(t, server, auth, "/greader/reader/api/0/subscription/edit",
+		url.Values{"ac": {"unsubscribe"}, "s": {fmt.Sprintf("feed/%d", feed.Id)}})
+	if rec.Code != http.StatusOK || rec.Body.String() != "OK" {
+		t.Fatalf("unsubscribe got %d %q", rec.Code, rec.Body.String())
+	}
+	if db.GetFeed(feed.Id) != nil {
+		t.Fatal("feed still present after unsubscribe")
+	}
+	// unknown id: lenient OK; malformed stream: 400
+	rec = greaderPost(t, server, auth, "/greader/reader/api/0/subscription/edit",
+		url.Values{"ac": {"unsubscribe"}, "s": {"feed/99999"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unknown id got %d, want 200", rec.Code)
+	}
+	rec = greaderPost(t, server, auth, "/greader/reader/api/0/subscription/edit",
+		url.Values{"ac": {"unsubscribe"}, "s": {"feed/notanumber"}})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed id got %d, want 400", rec.Code)
+	}
+}
+
+func TestGreaderSubscriptionEditTitleAndLabels(t *testing.T) {
+	server, db := greaderSubServer(t, &greaderSubIngestor{})
+	auth := greaderLogin(t, server)
+	folder := db.CreateFolder("Old")
+	feed := db.CreateFeed(model.CreateFeedParams{Title: "x", FeedLink: "http://example.com/feed.xml", FolderID: &folder.Id})
+
+	// r removes the old label, a adds the new one; r runs before a
+	form := url.Values{
+		"ac": {"edit"},
+		"s":  {fmt.Sprintf("feed/%d", feed.Id)},
+		"r":  {"user/-/label/Old"},
+		"a":  {"user/-/label/New"},
+		"t":  {"Renamed"},
+	}
+	rec := greaderPost(t, server, auth, "/greader/reader/api/0/subscription/edit", form)
+	if rec.Code != http.StatusOK || rec.Body.String() != "OK" {
+		t.Fatalf("edit got %d %q", rec.Code, rec.Body.String())
+	}
+	updated := db.GetFeed(feed.Id)
+	if updated.Title != "Renamed" {
+		t.Errorf("title = %q, want Renamed", updated.Title)
+	}
+	var newID int64
+	for _, f := range db.ListFolders() {
+		if f.Title == "New" {
+			newID = f.Id
+		}
+	}
+	if updated.FolderId == nil || *updated.FolderId != newID {
+		t.Errorf("folder = %v, want label New (id %d)", updated.FolderId, newID)
+	}
+}
+
+func TestGreaderSubscriptionEditAuth(t *testing.T) {
+	server, _ := greaderSubServer(t, &greaderSubIngestor{})
+	form := url.Values{"ac": {"unsubscribe"}, "s": {"feed/1"}}
+	rec := greaderPost(t, server, "", "/greader/reader/api/0/subscription/edit", form)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no-auth got %d, want 401", rec.Code)
+	}
+}
+
+func TestGreaderQuickAdd(t *testing.T) {
+	feed := &model.Feed{Id: 7, Title: "Example", FeedLink: "http://example.com/feed.xml"}
+	server, _ := greaderSubServer(t, &greaderSubIngestor{feed: feed})
+	auth := greaderLogin(t, server)
+
+	rec := greaderPost(t, server, auth, "/greader/reader/api/0/subscription/quickadd",
+		url.Values{"quickadd": {"http://example.com"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("quickadd got %d %q", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		StreamID   string `json:"streamId"`
+		StreamName string `json:"streamName"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("bad json: %v", err)
+	}
+	if body.StreamID != "feed/1" || body.StreamName != "Example" {
+		t.Errorf("body = %+v", body)
+	}
+
+	// missing url → 400
+	rec = greaderPost(t, server, auth, "/greader/reader/api/0/subscription/quickadd", url.Values{})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing url got %d, want 400", rec.Code)
+	}
+
+	// no ingestor → 500
+	server2, _ := greaderTestServer(t)
+	auth2 := greaderLogin(t, server2)
+	rec = greaderPost(t, server2, auth2, "/greader/reader/api/0/subscription/quickadd",
+		url.Values{"quickadd": {"http://example.com"}})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("no ingestor got %d, want 500", rec.Code)
+	}
+}
+
+func TestGreaderQuickAddChoicesTakesFirst(t *testing.T) {
+	feed := &model.Feed{Id: 3, Title: "Chosen", FeedLink: "http://example.com/rss"}
+	ingestor := &greaderSubIngestor{
+		feed:    feed,
+		choices: []FeedLink{{URL: "http://example.com/rss", Title: "Chosen"}, {URL: "http://example.com/atom", Title: "Other"}},
+	}
+	server, _ := greaderSubServer(t, ingestor)
+	auth := greaderLogin(t, server)
+
+	rec := greaderPost(t, server, auth, "/greader/reader/api/0/subscription/quickadd",
+		url.Values{"quickadd": {"http://example.com"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("quickadd got %d %q", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		StreamID string `json:"streamId"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("bad json: %v", err)
+	}
+	if body.StreamID != "feed/1" {
+		t.Errorf("streamId = %q, want feed/1", body.StreamID)
+	}
+	if ingestor.calls != 2 {
+		t.Errorf("AddFeed calls = %d, want 2 (discover + subscribe choice)", ingestor.calls)
 	}
 }

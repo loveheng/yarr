@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -115,6 +116,10 @@ func (s *Server) handleGReader(w http.ResponseWriter, r *http.Request) {
 		s.greaderEditTag(w, r)
 	case "/greader/reader/api/0/mark-all-as-read":
 		s.greaderMarkAllRead(w, r)
+	case "/greader/reader/api/0/subscription/edit":
+		s.greaderSubscriptionEdit(w, r)
+	case "/greader/reader/api/0/subscription/quickadd":
+		s.greaderSubscriptionQuickAdd(w, r)
 	default:
 		http.NotFound(w, r)
 	}
@@ -612,5 +617,138 @@ func (s *Server) greaderUserInfo(w http.ResponseWriter, r *http.Request) {
 		"isPremium":  false,
 		"profileId":  "1",
 		"readerType": "Reader",
+	})
+}
+
+// greaderSubscribeURL discovers and stores a feed by URL (subscription/edit
+// ac=subscribe and quickadd share this path). On multiple discovery choices
+// the first is taken deterministically — the protocol has no negotiation for
+// ambiguous results. CreateFeed upserts on feed_link, so repeats are
+// idempotent. Returns the stored feed, or false after writing the error.
+func (s *Server) greaderSubscribeURL(w http.ResponseWriter, r *http.Request, url string) *model.Feed {
+	if s.Ingestor == nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return nil
+	}
+	result, err := s.Ingestor.AddFeed(r.Context(), s.db(r), FeedLink{URL: url})
+	if err == nil && len(result.Choices) > 0 {
+		choice := result.Choices[0]
+		result, err = s.Ingestor.AddFeed(r.Context(), s.db(r), choice)
+	}
+	if err != nil || result.Feed == nil {
+		log.Printf("greader: failed to subscribe %s: %v", url, err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return nil
+	}
+	return result.Feed
+}
+
+// applies a label transition to a feed; unknown labels are created on add
+// (lenient, same spirit as greaderApplyTag). Removing a label only unassigns
+// the feed — the folder itself stays.
+func (s *Server) greaderFeedLabel(db storage.Storage, feed *model.Feed, label string, add bool) {
+	title := strings.TrimPrefix(label, "user/-/label/")
+	if title == "" {
+		return
+	}
+	var folderId int64
+	found := false
+	for _, f := range db.ListFolders() {
+		if f.Title == title {
+			folderId = f.Id
+			found = true
+			break
+		}
+	}
+	if add {
+		if !found {
+			if folder := db.CreateFolder(title); folder != nil {
+				folderId = folder.Id
+				found = true
+			}
+		}
+		if found {
+			db.UpdateFeed(feed.Id, model.UpdateFeedParams{FolderID: model.SetNullable(&folderId)})
+		}
+	} else if found && feed.FolderId != nil && *feed.FolderId == folderId {
+		db.UpdateFeed(feed.Id, model.UpdateFeedParams{FolderID: model.SetNullable[int64](nil)})
+	}
+}
+
+func (s *Server) greaderSubscriptionEdit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !s.greaderCheckActionToken(w, r) {
+		return
+	}
+	db := s.db(r)
+	stream := r.FormValue("s")
+
+	switch ac := r.FormValue("ac"); ac {
+	case "subscribe":
+		url := strings.TrimPrefix(stream, "feed/")
+		if url == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		feed := s.greaderSubscribeURL(w, r, url)
+		if feed == nil {
+			return
+		}
+		// r before a — deterministic final state, same as edit-tag
+		for _, label := range r.Form["r"] {
+			s.greaderFeedLabel(db, feed, label, false)
+		}
+		for _, label := range r.Form["a"] {
+			s.greaderFeedLabel(db, feed, label, true)
+		}
+	case "unsubscribe":
+		id, ok := greaderParseItemID(strings.TrimPrefix(stream, "feed/"))
+		if !ok {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		db.DeleteFeed(id) // unknown id: lenient no-op (idempotence)
+	case "edit":
+		id, ok := greaderParseItemID(strings.TrimPrefix(stream, "feed/"))
+		if !ok {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		feed := db.GetFeed(id)
+		if feed == nil {
+			fmt.Fprint(w, "OK") // unknown feed: lenient no-op
+			return
+		}
+		for _, label := range r.Form["r"] {
+			s.greaderFeedLabel(db, feed, label, false)
+		}
+		for _, label := range r.Form["a"] {
+			s.greaderFeedLabel(db, feed, label, true)
+		}
+		if title := r.FormValue("t"); title != "" {
+			db.UpdateFeed(feed.Id, model.UpdateFeedParams{Title: &title})
+		}
+	default:
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	fmt.Fprint(w, "OK")
+}
+
+func (s *Server) greaderSubscriptionQuickAdd(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !s.greaderCheckActionToken(w, r) {
+		return
+	}
+	url := r.FormValue("quickadd")
+	if url == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	feed := s.greaderSubscribeURL(w, r, url)
+	if feed == nil {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"streamId":   fmt.Sprintf("feed/%d", feed.Id),
+		"streamName": feed.Title,
 	})
 }

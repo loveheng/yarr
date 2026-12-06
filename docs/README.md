@@ -8,6 +8,7 @@ updated: 2026-12-05
 | 域 | 文档 | 一句话定位 |
 |---|---|---|
 | design/ | [greader-api](design/greader-api.md) | GReader API 协议设计（第三方阅读器接入） |
+| design/ | [greader-submgr](design/greader-submgr.md) | GReader 订阅管理端点设计（subscription/edit + quickadd） |
 | project/ | [index](project/index.md) | 功能落点索引数据（规约见 yarr-index skill） |
 | project/ | [coding-standards](project/coding-standards.md) | 写法规范（条款随代码提炼增量长） |
 
