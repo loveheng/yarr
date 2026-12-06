@@ -82,8 +82,10 @@ func (s *SQLiteStorage) UpdateFeed(feedId int64, params model.UpdateFeedParams) 
 
 func (s *SQLiteStorage) ListFeeds() []model.Feed {
 	result := make([]model.Feed, 0)
+	// description/link are nullable at the schema level; NULL breaks string
+	// scanning and would silently drop the feed row from the result.
 	rows, err := s.db.Query(`
-		select id, folder_id, title, description, link, feed_link, icon
+		select id, folder_id, title, coalesce(description, ''), coalesce(link, ''), feed_link, icon
 		from feeds
 		order by title collate nocase
 	`)
@@ -115,7 +117,7 @@ func (s *SQLiteStorage) GetFeed(id int64) *model.Feed {
 	var f model.Feed
 	err := s.db.QueryRow(`
 		select
-			id, folder_id, title, link, feed_link,
+			id, folder_id, title, coalesce(link, ''), feed_link,
 			icon
 		from feeds where id = :id
 	`, sql.Named("id", id)).Scan(

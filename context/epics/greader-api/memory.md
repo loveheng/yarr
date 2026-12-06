@@ -2,8 +2,8 @@
 dev-loop: memory
 format: v1
 epic: greader-api
-total-merged: 0
-last-merge: none
+total-merged: 1
+last-merge: 2026-12-06
 ---
 
 # greader-api
@@ -32,4 +32,6 @@ last-merge: none
 - M1：ClientLogin/token/subscription/list/tag-list + HMAC 双 Token，7 单测
 - M2：unread-count/stream/items/ids/contents + Storage ListItemsCursor/ListItemsByIDs 双后端 + ItemFilter.AfterDate，18 单测
 - M3：edit-tag/mark-all-as-read（T 双重校验 + XSRF 方言 + 先 r 后 a + 宽松幂等），19 单测全过
+- M4：线上验收补齐（stream/contents、user-info、T 可选、完整标签名、条目字段与长格式 ID、协议预留字段 directStreamIds/timestampUsec/newestItemTimestampUsec），端到端单测按客户端请求序列编写，全量通过
+- [坑] Fluent Reader 二次拉取为空：客户端回传上轮首项 crawlTimeMsec 后重返 lastId 触发 break 丢整页——流接口 `ot` 必须不含边界，已补回归单测
 - [坑] sqlite datetime 为 TEXT（CreateItems 用 strftime('%Y-%m-%d %H:%M:%f') 规范化）：time.Time 参数直绑比较会因字典序失效——时间谓词必须同样 strftime 规范化（listQueryPredicate Before/AfterDate 已修）；游标因此弃用字面 date 绑定，改 (date,id) 元组子查询

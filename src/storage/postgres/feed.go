@@ -81,7 +81,7 @@ func (s *PostgresStorage) UpdateFeed(feedId int64, params model.UpdateFeedParams
 func (s *PostgresStorage) ListFeeds() []model.Feed {
 	result := make([]model.Feed, 0)
 	rows, err := s.db.Query(`
-		select id, folder_id, title, description, link, feed_link, icon
+		select id, folder_id, title, coalesce(description, ''), coalesce(link, ''), feed_link, icon
 		from feeds
 		order by lower(title)
 	`)
@@ -115,7 +115,7 @@ func (s *PostgresStorage) GetFeed(id int64) *model.Feed {
 	var f model.Feed
 	err := s.db.QueryRow(`
 		select
-			id, folder_id, title, link, feed_link,
+			id, folder_id, title, coalesce(link, ''), feed_link,
 			icon
 		from feeds where id = $1
 	`, id).Scan(
