@@ -17,3 +17,5 @@ last-merge: none
 - [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok；新增回归单测 TestSafeDialRefusesInternalAddresses、TestParseRejectsDeepNesting；sanitizer golden 更新为无 allow-same-origin
 - [2026-12-06] [变更]: FRL unread 加载不出根因：单页 n=1000 全量正文响应达 14MB，移动端拉取失败；greaderMaxStreamLimit 1000→100 封顶单页体积（约 1.4MB），超出部分由 continuation 分页覆盖
 - [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./src/server 全部 ok；线上实测 reading-list n=1000 14MB/4.1s、feed/17 n=20 1.1s/100KB 均正常，判定响应体过大为客户端侧失败点
+- [2026-12-06] [变更]: main.go 新增 -username/-password 参数（env: YARR_USERNAME/YARR_PASSWORD），鉴权解析优先级 auth-file > auth > username+password，二者缺一启动报错；YARR_AUTH 保留不变
+- [2026-12-06] [验证]: go build ./... 通过；本地冒烟 YARR_USERNAME/YARR_PASSWORD 启动后 ClientLogin 200、错密码 403

@@ -68,7 +68,7 @@ func resolveDuration(raw string) (time.Duration, error) {
 func main() {
 	platform.FixConsoleIfNeeded()
 
-	var addr, db, authfile, auth, certfile, keyfile, basepath, logfile, clientTimeout string
+	var addr, db, authfile, auth, username, password, certfile, keyfile, basepath, logfile, clientTimeout string
 	var ver, open bool
 
 	flag.CommandLine.SetOutput(os.Stdout)
@@ -95,6 +95,18 @@ func main() {
 		"auth",
 		opt("YARR_AUTH", ""),
 		"credentials as `username:password`\n(env: YARR_AUTH)",
+	)
+	flag.StringVar(
+		&username,
+		"username",
+		opt("YARR_USERNAME", ""),
+		"`username` for the web ui, alternative to -auth\n(env: YARR_USERNAME)",
+	)
+	flag.StringVar(
+		&password,
+		"password",
+		opt("YARR_PASSWORD", ""),
+		"`password` for the web ui, alternative to -auth\n(env: YARR_PASSWORD)",
 	)
 	flag.StringVar(
 		&certfile,
@@ -163,7 +175,6 @@ func main() {
 
 	var err error
 
-	var username, password string
 	if authfile != "" {
 		f, err := os.Open(authfile)
 		if err != nil {
@@ -179,6 +190,10 @@ func main() {
 		if err != nil {
 			log.Fatal("Failed to parse auth literal: ", err)
 		}
+	} else if username != "" && password != "" {
+		// set via -username/-password (YARR_USERNAME / YARR_PASSWORD)
+	} else if username != "" || password != "" {
+		log.Fatal("Both username and password are required")
 	}
 
 	if (certfile != "" || keyfile != "") && (certfile == "" || keyfile == "") {

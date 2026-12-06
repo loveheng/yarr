@@ -11,4 +11,4 @@ last-merge: none
 - [挂载] docs/design/greader-submgr.md
 
 ## 断点
-- [断点] 下一步：n 封顶修复已提交待部署；部署后用户在 FRL 重登录验证 unread 恢复，若仍失败需抓 app 侧具体请求
+- [断点] 下一步：n 封顶修复已随 45f89b3 推送（含上游 nkanaev 合并与 2column 前端变基）；待部署后在 FRL 重登录验证 unread 恢复
