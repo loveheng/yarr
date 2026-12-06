@@ -25,3 +25,5 @@ last-merge: none
 - [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./src/server 全部 ok；TestGreaderParseLimit 断言回退为 5000→1000
 - [2026-12-06] [变更]: FRL 静默空结果根因实锤（nginx 日志）：app 端点带尾斜杠产生 /greader//reader/... 双斜杠路径，Go ServeMux 清洗重定向 307，Dart http 跟随重定向时丢弃 Authorization 头 → 全部 401 静默空。修复：Handler 外层加 collapseSlashes 中间件折叠双斜杠，新增回归单测 TestGreaderToleratesDoubleSlashPath
 - [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok（14 包）
+- [2026-12-06] [变更]: unread 静默清零根因实锤：itemRefs id 为 16 位 hex，而 FRL Lite syncItems 直接与本地十进制 id 对照（_fetchAll 不做 _compactId），不匹配即全部标为已读；itemRefs 改为十进制 id（与 Miniflux/FreshRSS 一致），stream/contents 保持长格式；新增回归单测 TestGreaderStreamItemsIDsDecimalForSync
+- [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok

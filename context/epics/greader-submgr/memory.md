@@ -11,4 +11,4 @@ last-merge: none
 - [挂载] docs/design/greader-submgr.md
 
 ## 断点
-- [断点] 下一步：90ef555 镜像已部署（45f89b3 上线）：外网全链路 200；待用户在 FRL 删除重加账号验证 unread，仍异常则按服务端 greader 访问日志排查
+- [断点] 下一步：edc2133 已部署上线（双斜杠修复验证生效：/greader//... 带token返回200，全链路200）；FRL 端点保持尾斜杠写法可直接使用，观察 unread 同步是否恢复

@@ -488,14 +488,17 @@ func (s *Server) greaderStreamItemsIDs(w http.ResponseWriter, r *http.Request) {
 	}
 	type itemRef struct {
 		ID              string   `json:"id"`
-		DirectStreamIDs []string `json:"directStreamIds"`
+		DirectStreamIds []string `json:"directStreamIds"`
 		TimestampUsec   string   `json:"timestampUsec"`
 	}
 	refs := make([]itemRef, 0, len(items))
 	for _, item := range items {
 		refs = append(refs, itemRef{
-			ID:              fmt.Sprintf("%016x", item.Id),
-			DirectStreamIDs: []string{fmt.Sprintf("feed/%d", item.FeedId)},
+			// decimal ids: Fluent Reader Lite compares these against its
+			// locally-stored (compacted) item ids without re-formatting,
+			// so hex would make every item read on sync
+			ID:              strconv.FormatInt(item.Id, 10),
+			DirectStreamIds: []string{fmt.Sprintf("feed/%d", item.FeedId)},
 			TimestampUsec:   strconv.FormatInt(item.Date.UnixMicro(), 10),
 		})
 	}

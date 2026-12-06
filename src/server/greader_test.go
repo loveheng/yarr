@@ -285,7 +285,7 @@ func TestGreaderStreamItemsIDsStarredStream(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("got status %d", recorder.Code)
 	}
-	if !strings.Contains(recorder.Body.String(), fmt.Sprintf(`"id":"%016x"`, items[0].Id)) {
+	if !strings.Contains(recorder.Body.String(), fmt.Sprintf(`"id":"%d"`, items[0].Id)) {
 		t.Errorf("starred item missing: %s", recorder.Body.String())
 	}
 }
@@ -1080,4 +1080,27 @@ func TestGreaderToleratesDoubleSlashPath(t *testing.T) {
 	if !strings.Contains(recorder.Body.String(), `"id":"feed/`+strconv.FormatInt(feed.Id, 10)+`"`) {
 		t.Errorf("body = %q, want the subscription", recorder.Body.String())
 	}
+}
+
+// Regression: Fluent Reader Lite compares itemRefs ids against its locally
+// stored (decimal, compacted) item ids without reformatting them — hex ids
+// here made it mark every item read on sync.
+func TestGreaderStreamItemsIDsDecimalForSync(t *testing.T) {
+	server, db := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	auth := greaderLogin(t, server)
+	recorder := greaderGet(t, server, "/greader/reader/api/0/stream/items/ids?output=json&s=user%2F-%2Fstate%2Fcom.google%2Freading-list&xt=user%2F-%2Fstate%2Fcom.google%2Fread&n=1000", auth)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("got status %d", recorder.Code)
+	}
+	for _, ref := range strings.Split(recorder.Body.String(), `"id":"`) {
+		if ref == "" {
+			continue
+		}
+		id := strings.SplitN(ref, `"`, 2)[0]
+		if strings.HasPrefix(id, "0") && len(id) == 16 {
+			t.Errorf("itemRefs id %q is long-form hex; want decimal for FRL sync", id)
+		}
+	}
+	_ = db
 }
