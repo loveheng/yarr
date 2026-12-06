@@ -23,3 +23,5 @@ last-merge: none
 - [2026-12-06] [验证]: go build ./... 通过
 - [2026-12-06] [变更]: 撤销 n 封顶 100（回退到 1000）：FRL Lite syncItems 的 _fetchAll 只在页满 1000 条时跟随 continuation（fetched.length >= 1000），封顶 100 会静默截断其未读/星标 id 集合，导致 app 端未读清零；已对照 FRL 源码 lib/models/services/greader.dart 确认。同时修正访问日志 %s→%t 的 vet 错误
 - [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./src/server 全部 ok；TestGreaderParseLimit 断言回退为 5000→1000
+- [2026-12-06] [变更]: FRL 静默空结果根因实锤（nginx 日志）：app 端点带尾斜杠产生 /greader//reader/... 双斜杠路径，Go ServeMux 清洗重定向 307，Dart http 跟随重定向时丢弃 Authorization 头 → 全部 401 静默空。修复：Handler 外层加 collapseSlashes 中间件折叠双斜杠，新增回归单测 TestGreaderToleratesDoubleSlashPath
+- [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok（14 包）

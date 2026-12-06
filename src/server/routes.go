@@ -72,7 +72,23 @@ func (s *Server) Handler() http.Handler {
 
 	handler := middleware.Base(mux, s.BasePath)
 
-	return middleware.Gzip(handler)
+	return middleware.Gzip(collapseSlashes(handler))
+}
+
+// collapseSlashes normalizes "//" in the request path: clients that build
+// URLs from a base with a trailing "/" (e.g. GReader endpoint "…/greader/")
+// would otherwise hit the mux's path-cleaning redirect, which drops the
+// Authorization header and leaves the client silently empty.
+func collapseSlashes(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "//") {
+			for strings.Contains(r.URL.Path, "//") {
+				r.URL.Path = strings.Replace(r.URL.Path, "//", "/", 1)
+			}
+			r.URL.RawPath = ""
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {

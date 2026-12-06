@@ -1059,3 +1059,25 @@ func TestGreaderQuickAddChoicesTakesFirst(t *testing.T) {
 		t.Errorf("AddFeed calls = %d, want 2 (discover + subscribe choice)", ingestor.calls)
 	}
 }
+
+// Regression: a client whose endpoint has a trailing "/" produces
+// /greader//reader/... requests; the mux's path-cleaning redirect drops the
+// Authorization header, so the doubled path must be served directly.
+func TestGreaderToleratesDoubleSlashPath(t *testing.T) {
+	server, db := greaderTestServer(t)
+	feed := db.CreateFeed(model.CreateFeedParams{Title: "x", FeedLink: "http://example.com/feed.xml"})
+	db.CreateItems([]model.Item{{GUID: "g1", FeedId: feed.Id, Title: "t", Link: "http://e.com/1", Date: time.Now(), Status: model.UNREAD, Content: "c"}})
+
+	auth := greaderLogin(t, server)
+	request := httptest.NewRequest("GET", "/greader//reader/api/0/subscription/list?output=json", nil)
+	request.Header.Set("Authorization", "GoogleLogin auth="+auth)
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("doubled-slash request got %d, want 200", recorder.Code)
+	}
+	if !strings.Contains(recorder.Body.String(), `"id":"feed/`+strconv.FormatInt(feed.Id, 10)+`"`) {
+		t.Errorf("body = %q, want the subscription", recorder.Body.String())
+	}
+}

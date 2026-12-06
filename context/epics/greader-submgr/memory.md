@@ -11,4 +11,4 @@ last-merge: none
 - [挂载] docs/design/greader-submgr.md
 
 ## 断点
-- [断点] 下一步：n 封顶修复已随 45f89b3 推送（含上游 nkanaev 合并与 2column 前端变基）；待部署后在 FRL 重登录验证 unread 恢复
+- [断点] 下一步：90ef555 镜像已部署（45f89b3 上线）：外网全链路 200；待用户在 FRL 删除重加账号验证 unread，仍异常则按服务端 greader 访问日志排查
