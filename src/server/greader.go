@@ -274,9 +274,9 @@ func (s *Server) greaderSubscriptionList(w http.ResponseWriter, r *http.Request)
 	var subs []greaderSubscription
 	for _, feed := range db.ListFeeds() {
 		sub := greaderSubscription{
-			ID:     fmt.Sprintf("feed/%d", feed.Id),
-			Title:  feed.Title,
-			URL:    feed.FeedLink,
+			ID:      fmt.Sprintf("feed/%d", feed.Id),
+			Title:   feed.Title,
+			URL:     feed.FeedLink,
 			HTMLURL: feed.Link,
 		}
 		if feed.FolderId != nil {
@@ -412,7 +412,7 @@ func (s *Server) greaderUnreadCount(w http.ResponseWriter, r *http.Request) {
 	newest := "0"
 	if total > 0 {
 		unread := model.UNREAD
-		if newestItems, _, err := s.db(r).ListItemsCursor(model.ItemFilter{Status: &unread}, 1, ""); err == nil && len(newestItems) > 0 {
+		if newestItems, _, err := s.db(r).ListItemsCursor(model.ItemFilter{Status: &unread}, 1, false, ""); err == nil && len(newestItems) > 0 {
 			newest = strconv.FormatInt(newestItems[0].Date.UnixMicro(), 10)
 		}
 	}
@@ -468,7 +468,7 @@ func (s *Server) greaderStreamItemsIDs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	db := s.db(r)
-	items, next, err := db.ListItemsCursor(filter, limit, r.FormValue("c"))
+	items, next, err := db.ListItemsCursor(filter, limit, false, r.FormValue("c"))
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		fmt.Fprintf(w, "Error=BadParameter\n")
@@ -582,7 +582,7 @@ func (s *Server) greaderStreamContents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	db := s.db(r)
-	items, next, err := db.ListItemsCursor(filter, limit, r.FormValue("c"))
+	items, next, err := db.ListItemsCursor(filter, limit, true, r.FormValue("c"))
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		fmt.Fprintf(w, "Error=BadParameter\n")

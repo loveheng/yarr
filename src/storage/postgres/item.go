@@ -263,6 +263,7 @@ func (s *PostgresStorage) UpdateItem(id int64, params model.UpdateItemParams) bo
 func (s *PostgresStorage) ListItemsCursor(
 	filter model.ItemFilter,
 	limit int,
+	withContent bool,
 	cursor string,
 ) ([]model.Item, string, error) {
 	predicate, args := listQueryPredicate(filter, true)
@@ -276,7 +277,12 @@ func (s *PostgresStorage) ListItemsCursor(
 		args = append(args, id)
 	}
 
-	selectCols := "i.id, i.guid, i.feed_id, i.title, i.link, i.date, i.status, i.media_links, i.content"
+	selectCols := "i.id, i.guid, i.feed_id, i.title, i.link, i.date, i.status, i.media_links"
+	if withContent {
+		selectCols += ", i.content"
+	} else {
+		selectCols += ", '' as content"
+	}
 	query := fmt.Sprintf(`
 		select %s
 		from items i

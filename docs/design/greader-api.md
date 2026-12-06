@@ -1,7 +1,7 @@
 # GReader API 协议设计（第三方阅读器接入）
 
 ---
-status: draft
+status: active
 updated: 2026-12-05
 ---
 

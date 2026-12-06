@@ -34,7 +34,7 @@ func TestListItemsCursorPagination(t *testing.T) {
 		cursor := ""
 		pages := 0
 		for {
-			items, next, err := db.ListItemsCursor(model.ItemFilter{}, 2, cursor)
+			items, next, err := db.ListItemsCursor(model.ItemFilter{}, 2, false, cursor)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -68,7 +68,7 @@ func TestListItemsCursorExhausted(t *testing.T) {
 	dbtest(t, func(t *testing.T, db storage.Storage) {
 		cursorTestSetup(db)
 
-		items, next, err := db.ListItemsCursor(model.ItemFilter{}, 10, "")
+		items, next, err := db.ListItemsCursor(model.ItemFilter{}, 10, false, "")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -80,13 +80,13 @@ func TestListItemsCursorExhausted(t *testing.T) {
 		}
 
 		// a next-page cursor past the end yields no rows and empty cursor
-		first, next, err := db.ListItemsCursor(model.ItemFilter{}, 5, "")
+		first, next, err := db.ListItemsCursor(model.ItemFilter{}, 5, false, "")
 		if err != nil || next != "" {
 			t.Fatalf("unexpected: %v %q", err, next)
 		}
 		last := first[len(first)-1]
 		beyond := model.EncodeCursor(last.Id)
-		items, next, err = db.ListItemsCursor(model.ItemFilter{}, 5, beyond)
+		items, next, err = db.ListItemsCursor(model.ItemFilter{}, 5, false, beyond)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -100,7 +100,7 @@ func TestListItemsCursorInvalid(t *testing.T) {
 	dbtest(t, func(t *testing.T, db storage.Storage) {
 		cursorTestSetup(db)
 		for _, bad := range []string{"!!!", "not-a-cursor", "aGVoCg=="} {
-			if _, _, err := db.ListItemsCursor(model.ItemFilter{}, 2, bad); err == nil {
+			if _, _, err := db.ListItemsCursor(model.ItemFilter{}, 2, false, bad); err == nil {
 				t.Errorf("expected error for cursor %q", bad)
 			}
 		}
@@ -112,14 +112,14 @@ func TestListItemsCursorByFolder(t *testing.T) {
 		cursorTestSetup(db)
 		scope := testItemsSetup(db)
 		filter := model.ItemFilter{FolderID: &scope.folder1.Id}
-		_, next, err := db.ListItemsCursor(filter, 3, "")
+		_, next, err := db.ListItemsCursor(filter, 3, false, "")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		if next == "" {
 			t.Fatalf("expected a next cursor with limit < item count")
 		}
-		page2, _, err := db.ListItemsCursor(filter, 3, next)
+		page2, _, err := db.ListItemsCursor(filter, 3, false, next)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}

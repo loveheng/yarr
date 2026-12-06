@@ -26,7 +26,7 @@ type Storage interface {
 	ListFeeds() []model.Feed
 	ListFolders() []model.Folder
 	ListItems(filter model.ItemFilter, limit int, newestFirst bool, withContent bool) []model.Item
-	ListItemsCursor(filter model.ItemFilter, limit int, cursor string) ([]model.Item, string, error)
+	ListItemsCursor(filter model.ItemFilter, limit int, withContent bool, cursor string) ([]model.Item, string, error)
 	ListItemsByIDs(ids []int64) []model.Item
 	MarkItemsRead(filter model.MarkFilter) bool
 	UpdateFeed(feedId int64, params model.UpdateFeedParams) (bool, error)

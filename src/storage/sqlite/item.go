@@ -268,6 +268,7 @@ func (s *SQLiteStorage) UpdateItem(id int64, params model.UpdateItemParams) bool
 func (s *SQLiteStorage) ListItemsCursor(
 	filter model.ItemFilter,
 	limit int,
+	withContent bool,
 	cursor string,
 ) ([]model.Item, string, error) {
 	predicate, args := listQueryPredicate(filter, true)
@@ -280,14 +281,19 @@ func (s *SQLiteStorage) ListItemsCursor(
 		args = append(args, sql.Named("c_id", id))
 	}
 
-	selectCols := "i.id, i.guid, i.feed_id, i.title, i.link, i.date, i.status, i.media_links, i.content"
+	selectCols := "i.id, i.guid, i.feed_id, i.title, i.link, i.date, i.status, i.media_links"
+	if withContent {
+		selectCols += ", i.content"
+	} else {
+		selectCols += ", '' as content"
+	}
 	query := fmt.Sprintf(`
-		select %s
-		from items i
-		where %s
-		order by date desc, id desc
-		limit %d
-		`, selectCols, predicate, limit+1)
+  select %s
+  from items i
+  where %s
+  order by date desc, id desc
+  limit %d
+  `, selectCols, predicate, limit+1)
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, "", err

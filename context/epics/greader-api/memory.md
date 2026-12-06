@@ -11,7 +11,7 @@ last-merge: none
 - [挂载] docs/design/greader-api.md
 
 ## 断点
-- [断点] M1–M4 已落地：基线客户端定为 Fluent Reader，补齐 stream/contents、user-info、T 可选、完整标签名兼容、条目字段（origin/canonical/crawlTimeMsec/categories）、长格式 ID；协议层按 Fluent Reader 请求序列端到端单测覆盖，全量单测通过。下一步：线上重新部署后由用户在 Fluent Reader GUI 实测 → 通过后设计文档 status 转 active + `::done` 收尾
+- [断点] 线上验收通过（2026-12-05，https://yarr.oklhj.eu.org，curl 全链路实测 + Flutter Reader 拉取确认）：鉴权/订阅/流读取/未读数/已读回写全部正常，设计文档已转 active。无未竟事项——后续新需求另立 epic
 
 ## 关键决策
 - [决策] 准入判定 S1 放行、结构性落点 src/server/greader.go（ADR-2026-12-05，context/decisions.md）
