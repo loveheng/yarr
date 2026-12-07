@@ -119,14 +119,20 @@ func (w *Worker) refresher(feeds []model.Feed) {
 	for _, feed := range feeds {
 		srcqueue <- feed
 	}
+	var wg sync.WaitGroup
 	for range feeds {
 		result := <-dstqueue
 		if len(result.items) > 0 {
 			w.db.CreateItems(result.items)
 		}
-		w.scrapeItems(result.feed)
-		w.pending.Add(-1)
+		wg.Add(1)
+		go func(feed model.Feed) {
+			defer wg.Done()
+			w.scrapeItems(feed)
+			w.pending.Add(-1)
+		}(result.feed)
 	}
+	wg.Wait()
 	close(srcqueue)
 	close(dstqueue)
 

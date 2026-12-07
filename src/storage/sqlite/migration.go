@@ -25,6 +25,7 @@ var migrations = []func(*sql.Tx) error{
 	m15_update_item_update_trigger,
 	m16_item_date_id_index,
 	m17_add_feed_scrape_content,
+	m18_item_feed_date_id_index,
 }
 
 var maxVersion = int64(len(migrations))
@@ -442,5 +443,10 @@ func m16_item_date_id_index(tx *sql.Tx) error {
 
 func m17_add_feed_scrape_content(tx *sql.Tx) error {
 	_, err := tx.Exec(`alter table feeds add column scrape_content boolean not null default false;`)
+	return err
+}
+
+func m18_item_feed_date_id_index(tx *sql.Tx) error {
+	_, err := tx.Exec(`create index if not exists idx_item_feed_id_date on items(feed_id, date, id);`)
 	return err
 }

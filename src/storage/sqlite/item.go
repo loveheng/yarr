@@ -40,11 +40,20 @@ func (s *SQLiteStorage) CreateItems(items []model.Item) bool {
 
 	now := time.Now().UTC()
 
-	slices.SortStableFunc(items, func(a, b model.Item) int {
-		sa := a.Date.Format(time.RFC3339) + "::" + a.GUID
-		sb := b.Date.Format(time.RFC3339) + "::" + b.GUID
-		return cmp.Compare(sa, sb)
+	type keyed struct {
+		key  string
+		item model.Item
+	}
+	sorted := make([]keyed, len(items))
+	for i, item := range items {
+		sorted[i] = keyed{item.Date.Format(time.RFC3339) + "::" + item.GUID, item}
+	}
+	slices.SortStableFunc(sorted, func(a, b keyed) int {
+		return cmp.Compare(a.key, b.key)
 	})
+	for i, e := range sorted {
+		items[i] = e.item
+	}
 
 	for _, item := range items {
 		_, err = tx.Exec(`
