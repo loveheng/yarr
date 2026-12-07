@@ -101,11 +101,16 @@ func (w *Worker) RefreshFeeds() {
 	go w.refresher(feeds)
 }
 
+type feedResult struct {
+	feed  model.Feed
+	items []model.Item
+}
+
 func (w *Worker) refresher(feeds []model.Feed) {
 	// w.db.ResetFeedErrors()
 
 	srcqueue := make(chan model.Feed, len(feeds))
-	dstqueue := make(chan []model.Item)
+	dstqueue := make(chan feedResult)
 
 	for range NUM_WORKERS {
 		go w.worker(srcqueue, dstqueue)
@@ -115,10 +120,11 @@ func (w *Worker) refresher(feeds []model.Feed) {
 		srcqueue <- feed
 	}
 	for range feeds {
-		items := <-dstqueue
-		if len(items) > 0 {
-			w.db.CreateItems(items)
+		result := <-dstqueue
+		if len(result.items) > 0 {
+			w.db.CreateItems(result.items)
 		}
+		w.scrapeItems(result.feed)
 		w.pending.Add(-1)
 	}
 	close(srcqueue)
@@ -127,7 +133,7 @@ func (w *Worker) refresher(feeds []model.Feed) {
 	log.Printf("Finished refreshing %d feeds", len(feeds))
 }
 
-func (w *Worker) worker(srcqueue <-chan model.Feed, dstqueue chan<- []model.Item) {
+func (w *Worker) worker(srcqueue <-chan model.Feed, dstqueue chan<- feedResult) {
 	for feed := range srcqueue {
 		empty := ""
 		w.db.UpdateFeedState(feed.Id, model.UpdateFeedStateParams{LastError: &empty})
@@ -140,6 +146,6 @@ func (w *Worker) worker(srcqueue <-chan model.Feed, dstqueue chan<- []model.Item
 		if len(items) > 0 && feed.Icon == nil {
 			w.FindFeedFavicon(feed)
 		}
-		dstqueue <- items
+		dstqueue <- feedResult{feed: feed, items: items}
 	}
 }

@@ -13,8 +13,8 @@ func (s *SQLiteStorage) CreateFeed(params model.CreateFeedParams) *model.Feed {
 		title = params.FeedLink
 	}
 	row := s.db.QueryRow(`
-		insert into feeds (title, description, link, feed_link, folder_id)
-		values (:title, :description, :link, :feed_link, :folder_id)
+		insert into feeds (title, description, link, feed_link, folder_id, scrape_content)
+		values (:title, :description, :link, :feed_link, :folder_id, :scrape_content)
 		on conflict (feed_link) do update set folder_id = :folder_id
         returning id`,
 		sql.Named("title", title),
@@ -22,6 +22,7 @@ func (s *SQLiteStorage) CreateFeed(params model.CreateFeedParams) *model.Feed {
 		sql.Named("link", params.Link),
 		sql.Named("feed_link", params.FeedLink),
 		sql.Named("folder_id", params.FolderID),
+		sql.Named("scrape_content", params.ScrapeContent),
 	)
 
 	var id int64
@@ -31,12 +32,13 @@ func (s *SQLiteStorage) CreateFeed(params model.CreateFeedParams) *model.Feed {
 		return nil
 	}
 	return &model.Feed{
-		Id:          id,
-		Title:       title,
-		Description: params.Description,
-		Link:        params.Link,
-		FeedLink:    params.FeedLink,
-		FolderId:    params.FolderID,
+		Id:            id,
+		Title:         title,
+		Description:   params.Description,
+		Link:          params.Link,
+		FeedLink:      params.FeedLink,
+		FolderId:      params.FolderID,
+		ScrapeContent: params.ScrapeContent,
 	}
 }
 
@@ -62,7 +64,8 @@ func (s *SQLiteStorage) UpdateFeed(feedId int64, params model.UpdateFeedParams) 
 			title     = coalesce(:title, title),
 			feed_link = coalesce(:feed_link, feed_link),
 			folder_id = case when :update_folder_id then :folder_id else folder_id end,
-			icon      = case when :update_icon then :icon else icon end
+			icon      = case when :update_icon then :icon else icon end,
+			scrape_content = coalesce(:scrape_content, scrape_content)
 		where id = :id
 	`,
 		sql.Named("id", feedId),
@@ -72,6 +75,7 @@ func (s *SQLiteStorage) UpdateFeed(feedId int64, params model.UpdateFeedParams) 
 		sql.Named("folder_id", params.FolderID.Value),
 		sql.Named("update_icon", params.Icon.Set),
 		sql.Named("icon", params.Icon.Value),
+		sql.Named("scrape_content", params.ScrapeContent),
 	)
 	if err != nil {
 		log.Print(err)
@@ -85,7 +89,7 @@ func (s *SQLiteStorage) ListFeeds() []model.Feed {
 	// description/link are nullable at the schema level; NULL breaks string
 	// scanning and would silently drop the feed row from the result.
 	rows, err := s.db.Query(`
-		select id, folder_id, title, coalesce(description, ''), coalesce(link, ''), feed_link, icon
+		select id, folder_id, title, coalesce(description, ''), coalesce(link, ''), feed_link, coalesce(scrape_content, false), icon
 		from feeds
 		order by title collate nocase
 	`)
@@ -103,6 +107,7 @@ func (s *SQLiteStorage) ListFeeds() []model.Feed {
 			&f.Description,
 			&f.Link,
 			&f.FeedLink,
+			&f.ScrapeContent,
 			&f.Icon,
 		)
 		if err != nil {
@@ -119,11 +124,11 @@ func (s *SQLiteStorage) GetFeed(id int64) *model.Feed {
 	err := s.db.QueryRow(`
 		select
 			id, folder_id, title, coalesce(link, ''), feed_link,
-			icon
+			coalesce(scrape_content, false), icon
 		from feeds where id = :id
 	`, sql.Named("id", id)).Scan(
 		&f.Id, &f.FolderId, &f.Title, &f.Link, &f.FeedLink,
-		&f.Icon,
+		&f.ScrapeContent, &f.Icon,
 	)
 	if err != nil {
 		if err != sql.ErrNoRows {

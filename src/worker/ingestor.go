@@ -43,14 +43,16 @@ func (w *Worker) AddFeed(ctx context.Context, store storage.Storage, link server
 	}
 
 	feed := store.CreateFeed(model.CreateFeedParams{
-		Title:    title,
-		Link:     result.Feed.SiteURL,
-		FeedLink: result.FeedLink,
+		Title:         title,
+		Link:          result.Feed.SiteURL,
+		FeedLink:      result.FeedLink,
+		ScrapeContent: link.ScrapeContent,
 	})
 	items := ConvertItems(result.Feed.Items, *feed)
 	if len(items) > 0 {
 		store.CreateItems(items)
 	}
+	w.scrapeItems(*feed)
 	if feed.Icon == nil {
 		w.FindFeedFavicon(*feed)
 	}

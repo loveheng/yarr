@@ -252,6 +252,15 @@ func (s *SQLiteStorage) GetItem(id int64) *model.Item {
 }
 
 func (s *SQLiteStorage) UpdateItem(id int64, params model.UpdateItemParams) bool {
+	if params.Content != nil {
+		_, err := s.db.Exec(`update items set content = :content where id = :id`,
+			sql.Named("content", *params.Content),
+			sql.Named("id", id),
+		)
+		if err != nil {
+			return false
+		}
+	}
 	if params.Status == nil {
 		return true
 	}

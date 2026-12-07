@@ -27,10 +27,12 @@ export default function NewFeed({ folderId, onCancel, onCreated }: NewFeedProps)
     const form = event.target as HTMLFormElement;
     const urlInput = form.querySelector("input[name=url]") as HTMLInputElement;
 
+    const scrapeInput = form.querySelector("input[name=scrape_content]") as HTMLInputElement;
     const data: FeedCreateData = {
       url: urlInput.value,
       title: "",
       folder_id: folderId,
+      scrape_content: scrapeInput?.checked ?? false,
     };
 
     if (feedNewChoiceSelected) {
@@ -101,6 +103,18 @@ export default function NewFeed({ folderId, onCancel, onCreated }: NewFeedProps)
             </div>
           </div>
         )}
+
+        <div className="form-check user-select-none mt-3">
+          <input
+            id="feed-scrape-content"
+            name="scrape_content"
+            type="checkbox"
+            className="form-check-input"
+          />
+          <label htmlFor="feed-scrape-content" className="form-check-label">
+            {t("scrape_full_content")}
+          </label>
+        </div>
 
         <div className="d-flex gap-2 mt-3">
           <button type="button" className="c-button is-link w-50" onClick={onCancel}>

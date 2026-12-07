@@ -13,8 +13,8 @@ func (s *PostgresStorage) CreateFeed(params model.CreateFeedParams) *model.Feed 
 		title = params.FeedLink
 	}
 	row := s.db.QueryRow(`
-		insert into feeds (title, description, link, feed_link, folder_id)
-		values ($1, $2, $3, $4, $5)
+		insert into feeds (title, description, link, feed_link, folder_id, scrape_content)
+		values ($1, $2, $3, $4, $5, $6)
 		on conflict (feed_link) do update set folder_id = $5
 		returning id`,
 		title,
@@ -22,6 +22,7 @@ func (s *PostgresStorage) CreateFeed(params model.CreateFeedParams) *model.Feed 
 		params.Link,
 		params.FeedLink,
 		params.FolderID,
+		params.ScrapeContent,
 	)
 
 	var id int64
@@ -31,12 +32,13 @@ func (s *PostgresStorage) CreateFeed(params model.CreateFeedParams) *model.Feed 
 		return nil
 	}
 	return &model.Feed{
-		Id:          id,
-		Title:       title,
-		Description: params.Description,
-		Link:        params.Link,
-		FeedLink:    params.FeedLink,
-		FolderId:    params.FolderID,
+		Id:            id,
+		Title:         title,
+		Description:   params.Description,
+		Link:          params.Link,
+		FeedLink:      params.FeedLink,
+		FolderId:      params.FolderID,
+		ScrapeContent: params.ScrapeContent,
 	}
 }
 
@@ -60,7 +62,8 @@ func (s *PostgresStorage) UpdateFeed(feedId int64, params model.UpdateFeedParams
 			title     = coalesce($2, title),
 			feed_link = coalesce($3, feed_link),
 			folder_id = case when $4 then $5 else folder_id end,
-			icon      = case when $6 then $7 else icon end
+			icon      = case when $6 then $7 else icon end,
+			scrape_content = coalesce($8, scrape_content)
 		where id = $1
 	`,
 		feedId,
@@ -70,6 +73,7 @@ func (s *PostgresStorage) UpdateFeed(feedId int64, params model.UpdateFeedParams
 		params.FolderID.Value,
 		params.Icon.Set,
 		params.Icon.Value,
+		params.ScrapeContent,
 	)
 	if err != nil {
 		log.Print(err)
@@ -81,7 +85,7 @@ func (s *PostgresStorage) UpdateFeed(feedId int64, params model.UpdateFeedParams
 func (s *PostgresStorage) ListFeeds() []model.Feed {
 	result := make([]model.Feed, 0)
 	rows, err := s.db.Query(`
-		select id, folder_id, title, coalesce(description, ''), coalesce(link, ''), feed_link, icon
+		select id, folder_id, title, coalesce(description, ''), coalesce(link, ''), feed_link, scrape_content, icon
 		from feeds
 		order by lower(title)
 	`)
@@ -100,6 +104,7 @@ func (s *PostgresStorage) ListFeeds() []model.Feed {
 			&f.Description,
 			&f.Link,
 			&f.FeedLink,
+			&f.ScrapeContent,
 			&f.Icon,
 		)
 		if err != nil {
@@ -116,11 +121,11 @@ func (s *PostgresStorage) GetFeed(id int64) *model.Feed {
 	err := s.db.QueryRow(`
 		select
 			id, folder_id, title, coalesce(link, ''), feed_link,
-			icon
+			scrape_content, icon
 		from feeds where id = $1
 	`, id).Scan(
 		&f.Id, &f.FolderId, &f.Title, &f.Link, &f.FeedLink,
-		&f.Icon,
+		&f.ScrapeContent, &f.Icon,
 	)
 	if err != nil {
 		if err != sql.ErrNoRows {

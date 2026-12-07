@@ -22,8 +22,9 @@ type FeedScheduler interface {
 }
 
 type FeedLink struct {
-	URL   string `json:"url"`
-	Title string `json:"title"`
+	URL           string `json:"url"`
+	Title         string `json:"title"`
+	ScrapeContent bool   `json:"scrape_content,omitempty"`
 }
 
 type AddFeedResult struct {

@@ -221,6 +221,15 @@ export default function ColumnItemList({ settings, registry, itemList }: ColumnI
       );
   };
 
+  const toggleFeedScrape = async (feed: Feed, value: boolean) => {
+    const [err] = await to(api.feeds.update(feed.id, { scrape_content: value }));
+    if (err) showToast({ title: "fail_save_feed", description: err }, { level: "fail" });
+    else
+      registry.feeds.value = registry.feeds.value.map(f =>
+        f.id === feed.id ? { ...f, scrape_content: value } : f,
+      );
+  };
+
   const moveFeed = async (feed: Feed, folder_id: number | null) => {
     const [err] = await to(api.feeds.update(feed.id, { folder_id }));
     if (err) showToast({ title: "fail_save_feed", description: err }, { level: "fail" });
@@ -359,6 +368,7 @@ export default function ColumnItemList({ settings, registry, itemList }: ColumnI
             folders={registry.folders.value}
             onRename={renameFeed}
             onUpdateLink={updateFeedLink}
+            onToggleScrape={toggleFeedScrape}
             onMove={moveFeed}
             onMoveToNewFolder={moveFeedToNewFolder}
             onDelete={deleteFeed}

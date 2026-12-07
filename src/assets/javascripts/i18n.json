@@ -309,6 +309,16 @@
     "zh": "订阅链接",
     "ru": "Ссылка на ленту"
   },
+  "scrape_full_content": {
+    "en": "Fetch full content",
+    "de": "Vollständigen Inhalt abrufen",
+    "fr": "Récupérer le contenu complet",
+    "es": "Obtener contenido completo",
+    "ja": "全文を取得",
+    "pt": "Obter conteúdo completo",
+    "zh": "抓取全文",
+    "ru": "Получать полный текст"
+  },
   "rename": {
     "en": "Rename",
     "de": "Umbenennen",

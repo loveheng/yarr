@@ -8,6 +8,7 @@ interface DropdownFeedProps {
   folders: Folder[];
   onRename: (feed: Feed) => void;
   onUpdateLink: (feed: Feed) => void;
+  onToggleScrape: (feed: Feed, value: boolean) => void;
   onMove: (feed: Feed, folderId: number | null) => void;
   onMoveToNewFolder: (feed: Feed) => void;
   onDelete: (feed: Feed) => void;
@@ -18,6 +19,7 @@ export default function DropdownFeed({
   folders,
   onRename,
   onUpdateLink,
+  onToggleScrape,
   onMove,
   onMoveToNewFolder,
   onDelete,
@@ -73,6 +75,14 @@ export default function DropdownFeed({
           {t("change_link")}
         </button>
       )}
+      <button
+        type="button"
+        className="c-dropdown-item w-100 text-start d-flex gap-1"
+        onClick={() => onToggleScrape(feed, !feed.scrape_content)}>
+        <Icon className="me-1" name="book-open" />
+        <span className="flex-grow-1">{t("scrape_full_content")}</span>
+        {feed.scrape_content && <Icon name="circle-full" />}
+      </button>
       <div className="c-dropdown-divider" />
       <div className="c-dropdown-header" role="heading" aria-level={2}>
         {t("move_to")}

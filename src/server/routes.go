@@ -232,7 +232,7 @@ func (s *Server) handleFeedList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		feedLink := FeedLink{URL: form.Url, Title: form.Title}
+		feedLink := FeedLink{URL: form.Url, Title: form.Title, ScrapeContent: form.ScrapeContent}
 		if s.Ingestor == nil {
 			writeJSON(w, http.StatusNotImplemented, nil)
 			return
@@ -306,6 +306,11 @@ func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 			if reflect.TypeOf(link).Kind() == reflect.String {
 				l := link.(string)
 				params.FeedLink = &l
+			}
+		}
+		if scrape, ok := body["scrape_content"]; ok {
+			if b, isBool := scrape.(bool); isBool {
+				params.ScrapeContent = &b
 			}
 		}
 		s.db(r).UpdateFeed(id, params)

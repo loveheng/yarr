@@ -249,6 +249,12 @@ func (s *PostgresStorage) GetItem(id int64) *model.Item {
 }
 
 func (s *PostgresStorage) UpdateItem(id int64, params model.UpdateItemParams) bool {
+	if params.Content != nil {
+		_, err := s.db.Exec(`update items set content = $1 where id = $2`, *params.Content, id)
+		if err != nil {
+			return false
+		}
+	}
 	if params.Status == nil {
 		return true
 	}

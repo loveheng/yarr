@@ -13,6 +13,7 @@ export interface Feed {
   description: string;
   link: string;
   feed_link: string;
+  scrape_content: boolean;
   icon?: string | null;
 }
 
@@ -90,12 +91,14 @@ export interface FeedCreateData {
   url: string;
   title: string;
   folder_id?: number | null;
+  scrape_content?: boolean;
 }
 
 export interface FeedUpdateData {
   title?: string;
   folder_id?: number | null;
   feed_link?: string;
+  scrape_content?: boolean;
 }
 
 export interface FolderCreateData {

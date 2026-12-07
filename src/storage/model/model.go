@@ -10,13 +10,14 @@ import (
 )
 
 type Feed struct {
-	Id          int64  `json:"id"`
-	FolderId    *int64 `json:"folder_id"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Link        string `json:"link"`
-	FeedLink    string `json:"feed_link"`
-	Icon        *Icon  `json:"icon,omitempty"`
+	Id            int64  `json:"id"`
+	FolderId      *int64 `json:"folder_id"`
+	Title         string `json:"title"`
+	Description   string `json:"description"`
+	Link          string `json:"link"`
+	FeedLink      string `json:"feed_link"`
+	ScrapeContent bool   `json:"scrape_content"`
+	Icon          *Icon  `json:"icon,omitempty"`
 }
 
 // Icon holds a feed favicon's raw bytes and serializes to a self-describing
@@ -59,11 +60,12 @@ func (i Icon) Value() (driver.Value, error) {
 }
 
 type CreateFeedParams struct {
-	Title       string
-	Description string
-	Link        string
-	FeedLink    string
-	FolderID    *int64
+	Title         string
+	Description   string
+	Link          string
+	FeedLink      string
+	FolderID      *int64
+	ScrapeContent bool
 }
 
 type Item struct {
@@ -134,7 +136,8 @@ type ItemFilter struct {
 }
 
 type UpdateItemParams struct {
-	Status *ItemStatus
+	Status  *ItemStatus
+	Content *string
 }
 
 type MarkFilter struct {
@@ -237,10 +240,11 @@ type UpdateFeedStateParams struct {
 }
 
 type UpdateFeedParams struct {
-	Title    *string
-	FeedLink *string
-	FolderID Nullable[int64]
-	Icon     Nullable[Icon]
+	Title         *string
+	FeedLink      *string
+	FolderID      Nullable[int64]
+	Icon          Nullable[Icon]
+	ScrapeContent *bool
 }
 
 type Nullable[T any] struct {

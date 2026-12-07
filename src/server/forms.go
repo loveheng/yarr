@@ -19,4 +19,5 @@ type FeedCreateForm struct {
 	Url           string `json:"url"`
 	Title         string `json:"title,omitempty"`
 	FolderID      *int64 `json:"folder_id,omitempty"`
+	ScrapeContent bool   `json:"scrape_content,omitempty"`
 }
