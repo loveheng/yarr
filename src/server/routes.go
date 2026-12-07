@@ -51,7 +51,10 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/{$}", s.handleIndex)
 	mux.HandleFunc("/login", s.handleLogin)
-	mux.HandleFunc("/static/{path...}", http.StripPrefix("/static/", staticFS).ServeHTTP)
+	mux.HandleFunc("/static/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "max-age=3600, must-revalidate")
+		http.StripPrefix("/static/", staticFS).ServeHTTP(w, r)
+	})
 	mux.HandleFunc("/fever/", s.handleFever)
 	mux.HandleFunc("/greader/", s.handleGReader)
 	mux.Handle("/mcp", s.mcpGuard(s.mcpHandler()))
