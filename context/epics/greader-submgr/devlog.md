@@ -29,3 +29,7 @@ last-merge: none
 - [2026-12-06] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok
 - [2026-12-07] [变更]: 对齐 Miniflux GReader 方言补齐三批：1) rename-tag/disable-tag 端点（分组重命名/删除，feeds 解除关联不删除）；2) kept-unread 流映射为未读、broadcast/broadcast-friends/like 流以不存在 feed id 返回空结果、user/<uid>/ 前缀归一化为 user/-/；3) ListItemsCursor 新增 newestFirst 参数（sqlite+postgres+接口），greader r=o 升序分页支持（continuation 方向联动翻转）；未知 /reader/api/0/ 路径返回 Error=UnknownEndpoint 兜底
 - [2026-12-07] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok；新增回归单测 TestGreaderStreamFilterExtendedStreams、TestGreaderStreamItemsIDsAscendingOrder、TestGreaderUnknownEndpointFallback、TestGreaderToleratesDoubleSlashPath
+- [2026-12-07] [变更]: MCP 门面内嵌 yarr 主进程（单容器方案，替代独立 yarr-mcp 容器）：/mcp 端点（Streamable HTTP stateless）+ YARR_MCP_TOKEN Bearer 鉴权（未配置则 404 禁用）+ 5 个工具（list_subscriptions/get_unread_count/get_items/mark_item_read/star_item），直接调 storage 层；SDK github.com/modelcontextprotocol/go-sdk v1.9.0 vendored
+- [2026-12-07] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok；回归单测 TestMCPFacadeAuthAndTools/DisabledWithoutToken/RejectsWrongToken 覆盖鉴权与工具闭环
+- [2026-12-07] [变更]: MCP 鉴权改为派生密钥（用户决策）：接受 Bearer md5(username:password)（FeverAPIKey 同源值），不再使用独立 YARR_MCP_TOKEN 环境变量；yarr 无凭据运行时 /mcp 端点禁用（404）；明文密码不上线、改密码自动轮换派生密钥
+- [2026-12-07] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok；三个 MCP 门面测试覆盖正确凭据/错误凭据/无凭据禁用

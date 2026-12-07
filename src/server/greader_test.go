@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nkanaev/yarr/src/storage"
 	"github.com/nkanaev/yarr/src/storage/model"
 )
@@ -1209,5 +1210,95 @@ func TestGreaderStreamFilterExtendedStreams(t *testing.T) {
 	for stream, check := range cases {
 		f, err := greaderStreamFilter(stream, folders)
 		check(t, f, err)
+	}
+}
+
+// The MCP facade must be disabled without YARR_MCP_TOKEN (404) and serve
+// tools with a Bearer token over Streamable HTTP.
+type bearerRoundTripper struct{ token string }
+
+func (b bearerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	req.Header.Set("Authorization", "Bearer "+b.token)
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func TestMCPFacadeAuthAndTools(t *testing.T) {
+	server, db := greaderTestServer(t)
+	feed := db.CreateFeed(model.CreateFeedParams{Title: "feedA", FeedLink: "http://e.com/a.xml"})
+	db.CreateItems([]model.Item{{GUID: "g1", FeedId: feed.Id, Title: "unread item", Link: "http://e.com/1", Date: time.Now(), Status: model.UNREAD, Content: "<p>hello</p>"}})
+
+	ts := httptest.NewServer(server.mcpGuard(server.mcpHandler()))
+	defer ts.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
+	ctx := context.Background()
+	derivedKey := server.Auth.FeverAPIKey(nil)
+	httpClient := &http.Client{Transport: bearerRoundTripper{token: derivedKey}}
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: ts.URL + "/mcp", HTTPClient: httpClient}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_unread_count", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("get_unread_count failed: %v", res.Content)
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(text, "feedA") {
+		t.Errorf("unread counts = %q, want feedA", text)
+	}
+
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "list_subscriptions", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "feedA") {
+		t.Errorf("list_subscriptions missing feed")
+	}
+
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_items",
+		Arguments: map[string]any{"unread_only": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "unread item") {
+		t.Errorf("get_items missing seeded item: %q", res.Content[0].(*mcp.TextContent).Text)
+	}
+}
+
+func TestMCPFacadeDisabledWithoutCredentials(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	server.Auth = nil // no credentials: facade must stay disabled
+	ts := httptest.NewServer(server.mcpGuard(server.mcpHandler()))
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("disabled facade got %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestMCPFacadeRejectsWrongToken(t *testing.T) {
+	server, _ := greaderTestServer(t)
+	ts := httptest.NewServer(server.mcpGuard(server.mcpHandler()))
+	defer ts.Close()
+
+	resp, err := http.Post(ts.URL+"/mcp", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("wrong token got %d, want 401", resp.StatusCode)
 	}
 }
