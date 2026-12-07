@@ -33,3 +33,5 @@ last-merge: none
 - [2026-12-07] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok；回归单测 TestMCPFacadeAuthAndTools/DisabledWithoutToken/RejectsWrongToken 覆盖鉴权与工具闭环
 - [2026-12-07] [变更]: MCP 鉴权改为派生密钥（用户决策）：接受 Bearer md5(username:password)（FeverAPIKey 同源值），不再使用独立 YARR_MCP_TOKEN 环境变量；yarr 无凭据运行时 /mcp 端点禁用（404）；明文密码不上线、改密码自动轮换派生密钥
 - [2026-12-07] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok；三个 MCP 门面测试覆盖正确凭据/错误凭据/无凭据禁用
+- [2026-12-07] [变更]: MCP 摘要工作流增强：get_items 新增 since（YYYY-MM-DD/RFC3339 → ItemFilter.AfterDate）与 full_content 参数；新增 mark_items_read 批量已读工具（storage 直改，返回标记数）；get_items 描述更新。对齐业界 miniflux-mcp 的 get_daily_digest/update_entries_status 模式
+- [2026-12-07] [验证]: go test -short -tags 'sqlite_foreign_keys sqlite_json sqlite_fts5' ./... 全部 ok；新增回归单测 TestMCPGetItemsFiltersAndBatchMarkRead 覆盖 since 过滤/full_content/批量标记/非法日期报错

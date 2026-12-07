@@ -1302,3 +1302,81 @@ func TestMCPFacadeRejectsWrongToken(t *testing.T) {
 		t.Errorf("wrong token got %d, want 401", resp.StatusCode)
 	}
 }
+
+func TestMCPGetItemsFiltersAndBatchMarkRead(t *testing.T) {
+	server, db := greaderTestServer(t)
+	feed := db.CreateFeed(model.CreateFeedParams{Title: "feedA", FeedLink: "http://e.com/a.xml"})
+	db.CreateItems([]model.Item{
+		{GUID: "g1", FeedId: feed.Id, Title: "old long", Link: "http://e.com/1", Date: time.Now().AddDate(0, 0, -5), Status: model.UNREAD, Content: strings.Repeat("<p>old content</p>", 200)},
+		{GUID: "g2", FeedId: feed.Id, Title: "recent unread", Link: "http://e.com/2", Date: time.Now(), Status: model.UNREAD, Content: "<p>recent content</p>"},
+	})
+
+	ts := httptest.NewServer(server.mcpGuard(server.mcpHandler()))
+	defer ts.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
+	ctx := context.Background()
+	httpClient := &http.Client{Transport: bearerRoundTripper{token: server.Auth.FeverAPIKey(nil)}}
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: ts.URL + "/mcp", HTTPClient: httpClient}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	// since filter: the 5-day-old item is outside the window
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_items",
+		Arguments: map[string]any{"unread_only": true, "since": time.Now().AddDate(0, 0, -1).Format("2006-01-02")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	if strings.Contains(text, "old long") {
+		t.Errorf("since filter should exclude the 5-day-old item: %q", text)
+	}
+	if !strings.Contains(text, "recent unread") {
+		t.Errorf("since filter should include today's item: %q", text)
+	}
+
+	// full_content: the 200-repetition content must survive untruncated
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_items",
+		Arguments: map[string]any{"full_content": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text = res.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, "old content") {
+		t.Errorf("full_content missing old item: %q", text)
+	}
+
+	// batch mark read
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "mark_items_read",
+		Arguments: map[string]any{"item_ids": []int64{1, 2}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "marked 2 of 2") {
+		t.Errorf("batch result: %q", res.Content[0].(*mcp.TextContent).Text)
+	}
+	for _, id := range []int64{1, 2} {
+		if got := db.GetItem(id).Status; got != model.READ {
+			t.Errorf("item %d status = %v, want READ", id, got)
+		}
+	}
+
+	// invalid since → tool error
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_items",
+		Arguments: map[string]any{"since": "not-a-date"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError {
+		t.Error("invalid since should yield a tool error")
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nkanaev/yarr/src/content/htmlutil"
@@ -31,12 +32,16 @@ func (s *Server) mcpHandler() http.Handler {
 	}, s.mcpUnreadCount)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "get_items",
-		Description: "fetch items with text snippets; filter by feed, keyword and/or unread status",
+		Description: "fetch items with text snippets (or full content); filter by feed, keyword, unread status and/or publication date",
 	}, s.mcpGetItems)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "mark_item_read",
 		Description: "mark a single item as read by numeric item id",
 	}, s.mcpMarkRead)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "mark_items_read",
+		Description: "mark multiple items as read by numeric item ids (batch)",
+	}, s.mcpMarkItemsRead)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "star_item",
 		Description: "star or unstar a single item by numeric item id (unstarred items become unread)",
@@ -94,10 +99,12 @@ func (s *Server) mcpUnreadCount(ctx context.Context, req *mcp.CallToolRequest, _
 }
 
 type mcpGetItemsArgs struct {
-	FeedID     int64  `json:"feed_id,omitempty" jsonschema:"numeric feed id to filter"`
-	Search     string `json:"search,omitempty" jsonschema:"keyword search"`
-	UnreadOnly bool   `json:"unread_only,omitempty" jsonschema:"only return unread items"`
-	Limit      int    `json:"limit,omitempty" jsonschema:"max items to return, default 100"`
+	FeedID      int64  `json:"feed_id,omitempty" jsonschema:"numeric feed id to filter"`
+	Search      string `json:"search,omitempty" jsonschema:"keyword search"`
+	UnreadOnly  bool   `json:"unread_only,omitempty" jsonschema:"only return unread items"`
+	Since       string `json:"since,omitempty" jsonschema:"only items published on/after this date (YYYY-MM-DD or RFC3339)"`
+	FullContent bool   `json:"full_content,omitempty" jsonschema:"return full item content instead of a 500-char snippet"`
+	Limit       int    `json:"limit,omitempty" jsonschema:"max items to return, default 100"`
 }
 
 func (s *Server) mcpGetItems(ctx context.Context, req *mcp.CallToolRequest, args mcpGetItemsArgs) (*mcp.CallToolResult, any, error) {
@@ -112,6 +119,19 @@ func (s *Server) mcpGetItems(ctx context.Context, req *mcp.CallToolRequest, args
 		unread := model.UNREAD
 		filter.Status = &unread
 	}
+	if args.Since != "" {
+		var after time.Time
+		var err error
+		for _, layout := range []string{"2006-01-02", time.RFC3339} {
+			if after, err = time.Parse(layout, args.Since); err == nil {
+				break
+			}
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("invalid since %q: use YYYY-MM-DD or RFC3339", args.Since)
+		}
+		filter.AfterDate = &after
+	}
 	limit := args.Limit
 	if limit < 1 {
 		limit = 100
@@ -120,7 +140,7 @@ func (s *Server) mcpGetItems(ctx context.Context, req *mcp.CallToolRequest, args
 	var sb strings.Builder
 	for _, it := range items {
 		snippet := htmlutil.ExtractText(it.Content)
-		if len(snippet) > 500 {
+		if !args.FullContent && len(snippet) > 500 {
 			snippet = snippet[:500] + "…"
 		}
 		fmt.Fprintf(&sb, "%d\t%d\t%s\t%s\t%s\n%s\n---\n",
@@ -139,6 +159,21 @@ func (s *Server) mcpMarkRead(ctx context.Context, req *mcp.CallToolRequest, args
 		return nil, nil, fmt.Errorf("item %d not found", args.ItemID)
 	}
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("marked read: %d", args.ItemID)}}}, nil, nil
+}
+
+type mcpMarkItemsReadArgs struct {
+	ItemIDs []int64 `json:"item_ids" jsonschema:"numeric item ids to mark as read"`
+}
+
+func (s *Server) mcpMarkItemsRead(ctx context.Context, req *mcp.CallToolRequest, args mcpMarkItemsReadArgs) (*mcp.CallToolResult, any, error) {
+	read := model.READ
+	marked := 0
+	for _, id := range args.ItemIDs {
+		if s.mcpStorage().UpdateItem(id, model.UpdateItemParams{Status: &read}) {
+			marked++
+		}
+	}
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("marked %d of %d items read", marked, len(args.ItemIDs))}}}, nil, nil
 }
 
 type mcpStarArgs struct {

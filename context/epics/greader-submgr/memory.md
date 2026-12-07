@@ -11,4 +11,4 @@ last-merge: none
 - [挂载] docs/design/greader-submgr.md
 
 ## 断点
-- [断点] 下一步：Miniflux 方言对齐三批修复已推送（9633e68+670de43）；待 CI 重建 bleeding 镜像并部署后，FRL 验证分组管理与全量未读同步
+- [断点] 下一步：MCP 门面已随 4c0efd5 推送（内嵌 /mcp + 派生密钥鉴权 + 5 工具）；待 CI 重建 bleeding 镜像并部署后，用户在 AI 客户端配置 https://yarr.oklhj.eu.org/mcp + Bearer 派生密钥验证
