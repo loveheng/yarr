@@ -1,6 +1,6 @@
 ---
-status: draft
-updated: 2026-12-06
+status: active
+updated: 2026-12-07
 ---
 
 # greader 订阅管理端点设计（subscription/edit + quickadd）
