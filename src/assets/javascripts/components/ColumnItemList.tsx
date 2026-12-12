@@ -97,15 +97,14 @@ function RowExpandable({
             name={item.status === "starred" ? "star-full" : "circle-full"}
             className={`indicator me-1 ${item.status === "read" ? "is-hidden" : ""}`}
           />
-          <div className="d-flex align-items-center flex-fill overflow-hidden">
-            <small className="text-truncate">{feedTitle}</small>
-            <small className="flex-shrink-0 mx-1 opacity-50">·</small>
-            <small className="flex-shrink-0 fst-italic">
-              <RelativeTime val={item.date} locale={language} />
-            </small>
-          </div>
+          <small>
+            <RelativeTime val={item.date} locale={language} />
+          </small>
         </div>
-        <div className="text-break line-clamp-3">{item.title || t("untitled")}</div>
+        <div className="text-break line-clamp-3">
+          {item.title || t("untitled")}{" "}
+          <small className="fst-italic opacity-50 text-nowrap">{`(${feedTitle})`}</small>
+        </div>
       </div>
       {selected.value === item.id && (
         <div className="c-listbody">
@@ -180,14 +179,22 @@ export default function ColumnItemList({ settings, registry, itemList }: ColumnI
     if (isTwoColumn) {
       // Expanded item shows its body below the row, so pin the row to the top.
       const padding = parseFloat(getComputedStyle(scroll).paddingTop) || 0;
-      const scrollRect = scroll.getBoundingClientRect();
-      const targetRect = target.getBoundingClientRect();
-      const offset = targetRect.top - scrollRect.top - scroll.clientTop + scroll.scrollTop;
-      scroll.scrollTo({ top: offset - padding, behavior: "instant" });
+      const pin = () => {
+        const scrollRect = scroll.getBoundingClientRect();
+        const targetRect = target.getBoundingClientRect();
+        const offset = targetRect.top - scrollRect.top - scroll.clientTop + scroll.scrollTop;
+        scroll.scrollTo({ top: Math.max(0, Math.round(offset - padding)), behavior: "auto" });
+      };
+      pin();
+      // The expanded body can land a frame later (details load in a child
+      // component), so pin again once its height is in the layout.
+      requestAnimationFrame(pin);
     } else {
       scrollto(target, scroll);
     }
-  }, [itemList.selectedId.value, isTwoColumn]);
+    // Details load asynchronously, so run again once the expanded body has
+    // its real height; otherwise a row near the end cannot be pinned to top.
+  }, [itemList.selectedId.value, itemList.item.details.value?.id, isTwoColumn]);
 
   // Reset scroll when the item query changes
   useEffect(() => {
