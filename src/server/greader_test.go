@@ -479,6 +479,30 @@ func TestGreaderEditTokenSemantics(t *testing.T) {
 	}
 }
 
+// Agr Reader caches the action token T forever and never refetches /token;
+// an expired-but-validly-signed T must still be accepted (signature check
+// stays, expiry check dropped — Auth header is the real credential).
+func TestGreaderEditExpiredTokenAccepted(t *testing.T) {
+	server, db := greaderTestServer(t)
+	greaderCursorTestSeed(t, server)
+	auth := greaderLogin(t, server)
+	item := db.ListItems(model.ItemFilter{}, 1, true, false)[0]
+
+	expired := greaderToken(server.greaderSecret(nil), "t", time.Now().Add(-48*time.Hour))
+	form := url.Values{
+		"i": {fmt.Sprintf("%d", item.Id)},
+		"a": {"com.google/read"},
+		"T": {expired},
+	}
+	recorder := greaderPost(t, server, auth, "/greader/reader/api/0/edit-tag", form)
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"ok":true`) {
+		t.Fatalf("expired-but-signed T should be accepted, got %d %q", recorder.Code, recorder.Body.String())
+	}
+	if got := db.GetItem(item.Id).Status; got != model.READ {
+		t.Errorf("expired-but-signed T should mark read, got %v", got)
+	}
+}
+
 func TestGreaderMarkAllRead(t *testing.T) {
 	server, db := greaderTestServer(t)
 	greaderCursorTestSeed(t, server)

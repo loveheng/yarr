@@ -37,11 +37,12 @@ updated: 2026-12-05
 | 凭证 | 来源 | 形态与生命周期 | 用途 |
 |---|---|---|---|
 | **Auth Token** | `/accounts/ClientLogin` 响应（`Auth=` 字段） | 无状态 HMAC 签名；**TTL 24h** | 后续请求头 `Authorization: GoogleLogin auth=<T>` |
-| **Action Token（T）** | `/greader/reader/api/0/token`（GET） | 同为无状态 HMAC 签名；**短期 TTL（1h）** | 写接口（`edit-tag`、`mark-all-as-read`）请求参数 `T` 强制校验 |
+| **Action Token（T）** | `/greader/reader/api/0/token`（GET） | 同为无状态 HMAC 签名；签发时带 1h 过期戳，但**校验仅验签名不验过期**（2026-12-15 修订） | 写接口（`edit-tag`、`mark-all-as-read`）请求参数 `T` 强制校验 |
 
 - 术语收口：ClientLogin 只签发 Auth Token；`/reader/api/0/token` 只签发 Action Token T——后者**不是** Auth Token 的刷新接口，Auth Token 过期后重新 ClientLogin 换发。
 - 两类签名密钥均派生自用户口令哈希：**改密码后旧 Token 自然失效**，无需显式吊销机制。
-- 不落库、无服务端会话态；T 过期返回 **HTTP 200 + 响应体 `XSRF`**（GReader 方言惯例），客户端自动重取 T 后重试。
+- 不落库、无服务端会话态；签名非法的 T 返回 **HTTP 200 + 响应体 `XSRF`**（GReader 方言惯例），客户端自动重取 T 后重试。
+- **T 过期豁免（2026-12-15）**：实测 Agr Reader 登录后永久缓存 T、从不重取 `/token`，过期 T 的写请求被 200 `XSRF` 静默丢弃导致「单个已读失效」。因写接口本就强制携带同密钥派生的 Auth 头（24h），T 的过期校验无独立安全价值——改为**只验签名、不验过期**；伪造/篡改 T 仍拒。拒绝时服务端打日志（`greader edit rejected`）便于诊断。
 
 **错误响应约定（写死，防状态码混用）**：
 

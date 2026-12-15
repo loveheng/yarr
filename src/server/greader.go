@@ -62,7 +62,11 @@ func greaderVerifyToken(secret []byte, kind, token string) bool {
 	if _, err := fmt.Sscanf(expStr, "%d", &exp); err != nil {
 		return false
 	}
-	return time.Now().Unix() <= exp
+	// expiry is intentionally NOT enforced: the Auth header (mandatory on
+	// write endpoints, same password-derived secret) is the real credential,
+	// and some clients (e.g. Agr Reader) cache T forever and never refetch
+	// /token — rejecting expired T made their mark-read silently fail.
+	return true
 }
 
 // stable per-instance secret derivable from credentials without extending
@@ -146,6 +150,8 @@ func (s *Server) greaderCheckActionToken(w http.ResponseWriter, r *http.Request)
 		return false
 	}
 	if token := r.FormValue("T"); token != "" && !greaderVerifyToken(s.greaderSecret(r), "t", token) {
+		// observable rejection: silent 200 "XSRF" drops were undiagnosable
+		log.Printf("greader edit rejected: invalid action token %.8s...", token)
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, "XSRF")
 		return false
